@@ -63,6 +63,17 @@ export interface Config {
     neutral_effects: boolean;
   };
   display: { brightness: number; scribble: ScribbleMode };
+  monitoring: {
+    /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */
+    mic_channel: string;
+    /** Name des Monitor-Mixes in Wave Link. */
+    monitor_mix: string;
+    mode: MonitorMode;
+    trim_db: number;
+    curve: Curve;
+    saved_muted: boolean | null;
+    user_mute: boolean;
+  };
   groups: Group[];
   active_group: string;
   buttons: Record<string, Action>;
@@ -99,7 +110,26 @@ export interface Matrix {
   mixes: MatrixMix[];
 }
 
+export type MonitorMode = 'direct' | 'wavelink';
+
+export interface MonitoringState {
+  mode: MonitorMode;
+  /** Kanal- und Mixname wurden in Wave Link gefunden. */
+  resolved: boolean;
+  /** Das Mikrofon hat eine Zelle im Monitor-Mix. */
+  cell_present: boolean;
+  user_mute: boolean;
+  /** Wave-Link-Pegel des Mikrofons im Monitor-Mix (0..1). */
+  level: number | null;
+  /** Mic-Monitor-Pegel am GoXLR (0..255). */
+  volume: number;
+  trim_db: number;
+  mic_channel: string;
+  monitor_mix: string;
+}
+
 export interface Snapshot {
+  monitoring: MonitoringState;
   connections: { goxlr: Conn; wavelink: Conn; streamdeck_clients: number };
   goxlr: { firmware: string; serial: string; mic_level: number } | null;
   active_group: string;
@@ -116,9 +146,11 @@ export interface LogEntry {
 
 export interface ActionParam {
   name: string;
-  kind: 'slot' | 'group' | 'bool' | 'number';
+  kind: 'slot' | 'group' | 'bool' | 'number' | 'choice';
   min?: number;
   max?: number;
+  /** Nur bei `choice`: erlaubte Werte. */
+  options?: string[];
 }
 export interface ActionInfo {
   type: string;

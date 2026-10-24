@@ -1,8 +1,8 @@
 import { useState } from 'preact/hooks';
-import { api, errorLines, ROUTING_INPUTS, ROUTING_OUTPUTS, type MicType } from '../api';
+import { api, errorLines, ROUTING_INPUTS, ROUTING_OUTPUTS, type Config, type MicType } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, Field, Loading, PageHeader } from '../components/ui';
-import { GAIN_JUMP_DB, monitorOn } from '../logic';
+import { GAIN_JUMP_DB, monitorVolume } from '../logic';
 import { edit, notify, useStore, working } from '../store';
 
 const IN_LABEL: Record<string, string> = {
@@ -18,6 +18,8 @@ export function DeviceView() {
   const cfg = working(s);
   const [busy, setBusy] = useState(false);
   const [applyErr, setApplyErr] = useState<string[]>([]);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeErr, setModeErr] = useState<string[]>([]);
   if (!cfg) return (<><PageHeader title="Gerät" /><Loading /></>);
 
   const saved = s.config!;
@@ -27,10 +29,19 @@ export function DeviceView() {
   const hpRaised = hp > (saved.device.volumes['headphones'] ?? 0);
 
   const setGain = (v: number) => edit((c) => { c.device.mic.gain = Math.min(72, Math.max(0, Math.round(v))); });
-  const monOn = monitorOn(cfg);
-  const mon = cfg.device.volumes['mic_monitor'] ?? 0;
-  const setMon = (v: number) => edit((c) => { c.device.volumes['mic_monitor'] = Math.min(255, Math.max(0, Math.round(v))); });
-  const setMonOn = (on: boolean) => toggle('mic', 'headphones', on);
+  const mon = cfg.monitoring;
+  const live = s.snapshot?.monitoring;
+  const active = live?.mode ?? saved.monitoring.mode;
+  const setMon = (f: (m: Config['monitoring']) => void) => edit((c) => { f(c.monitoring); });
+  const channels = (s.snapshot?.matrix.channels ?? []).filter((c) => c.type === 'Hardware' || /mic/i.test(c.name));
+  const mixes = s.snapshot?.matrix.mixes ?? [];
+  async function switchMode(mode: 'direct' | 'wavelink') {
+    setModeBusy(true);
+    setModeErr([]);
+    try { await api.postAction({ type: 'monitoring.mode', mode } as never); } catch (e) { setModeErr(errorLines(e)); }
+    setModeBusy(false);
+  }
+  const previewVol = monitorVolume(mon.curve, mon.trim_db, live?.level ?? 1);
   const setHp = (v: number) => edit((c) => { c.device.volumes['headphones'] = Math.min(255, Math.max(0, Math.round(v))); });
 
   function toggle(i: string, o: string, on: boolean) {
@@ -100,26 +111,61 @@ export function DeviceView() {
         </section>
       </div>
       <section class="panel">
-        <h2>Direct Monitoring</h2>
-        <p class="hint">Das Mikrofon geht direkt im GoXLR auf den Kopfhörer, ohne Umweg über Wave Link und mit minimaler Latenz. Standard: aus.</p>
-        <label class="check">
-          <input type="checkbox" checked={monOn} onChange={(e) => setMonOn((e.target as HTMLInputElement).checked)} />
-          <span>Mikrofon direkt auf den Kopfhörer legen</span>
-        </label>
-        <Field label="Mic-Monitor-Pegel (0 bis 255)">
+        <h2>Monitoring</h2>
+        <p class="hint">So hörst du dich im Kopfhörer. Wave Link bleibt die Einstellstelle: Der Regler des Mikrofons im Monitor-Mix gilt in beiden Modi.</p>
+        <ErrorList lines={modeErr} title="Umschalten fehlgeschlagen" />
+        <div class="row" role="group" aria-label="Monitoring-Modus">
+          <button type="button" aria-pressed={active === 'wavelink'} class={active === 'wavelink' ? 'primary' : ''} disabled={modeBusy} onClick={() => void switchMode('wavelink')}>Wave Link</button>
+          <button type="button" aria-pressed={active === 'direct'} class={active === 'direct' ? 'primary' : ''} disabled={modeBusy} onClick={() => void switchMode('direct')}>Direct (über das GoXLR)</button>
+        </div>
+        <p class="hint">Wave Link: Das Mikrofon läuft über Wave Link in den Monitor-Mix (mehr Latenz). Direct: Das GoXLR legt das Mikrofon direkt auf den Kopfhörer (minimale Latenz); die Bridge stellt das Mikrofon im Monitor-Mix stumm, damit du dich nicht doppelt hörst.
+          Der Modus wird gespeichert und nach einem Neustart oder GoXLR-Reset wieder gesetzt.</p>
+        <div class="grid grid-2">
+          <Field label="Mikrofon-Kanal in Wave Link">
+            <select value={mon.mic_channel} onChange={(e) => setMon((m) => { m.mic_channel = (e.target as HTMLSelectElement).value; })}>
+              <option value="">Nicht eingerichtet</option>
+              {!channels.some((c) => c.name === mon.mic_channel) && mon.mic_channel && <option value={mon.mic_channel}>{mon.mic_channel} (nicht gefunden)</option>}
+              {channels.map((c) => <option key={c.id} value={c.name}>{c.name}</option>)}
+            </select>
+          </Field>
+          <Field label="Monitor-Mix in Wave Link">
+            <select value={mon.monitor_mix} onChange={(e) => setMon((m) => { m.monitor_mix = (e.target as HTMLSelectElement).value; })}>
+              <option value="">Nicht eingerichtet</option>
+              {!mixes.some((x) => x.name === mon.monitor_mix) && mon.monitor_mix && <option value={mon.monitor_mix}>{mon.monitor_mix} (nicht gefunden)</option>}
+              {mixes.map((x) => <option key={x.id} value={x.name}>{x.name}</option>)}
+            </select>
+          </Field>
+        </div>
+        <Field label="Trim des Direkt-Signals (-24 bis +24 dB)">
           <div class="row">
-            <input type="range" min="0" max="255" step="1" value={mon} disabled={!monOn} style={{ flex: 1 }} aria-label="Mic-Monitor-Pegel Regler" onInput={(e) => setMon(Number((e.target as HTMLInputElement).value))} />
-            <input type="number" min="0" max="255" step="1" value={mon} disabled={!monOn} style={{ width: '72px' }} aria-label="Mic-Monitor-Pegel Wert" onInput={(e) => setMon(Number((e.target as HTMLInputElement).value))} />
+            <input type="range" min="-24" max="24" step="0.5" value={mon.trim_db} style={{ flex: 1 }} aria-label="Trim Regler" onInput={(e) => setMon((m) => { m.trim_db = Number((e.target as HTMLInputElement).value); })} />
+            <input type="number" min="-24" max="24" step="0.5" value={mon.trim_db} style={{ width: '72px' }} aria-label="Trim Wert" onInput={(e) => setMon((m) => { m.trim_db = Math.min(24, Math.max(-24, Number((e.target as HTMLInputElement).value) || 0)); })} />
           </div>
         </Field>
-        <div class="alert alert-info" role="note">
-          Bei Direct Monitoring das Mikrofon in Wave Link nicht im Monitor-Mix (Personal Mix) verwenden, sonst hörst du dich doppelt. Der Mic-Monitor-Pegel gilt nur für diesen direkten Weg; der Kopfhörerpegel oben bleibt der Gesamtpegel.
-        </div>
-        {monOn && mon === 0 && <div class="alert alert-warn" role="note">Direct Monitoring ist an, der Pegel steht aber auf 0: du hörst dich nicht.</div>}
-      </section>
-      <section class="panel">
+        <Field label="Kurve (Wave-Link-Pegel zu Mic Monitor)">
+          <div class="row">
+            <select value={mon.curve.type === 'log' ? 'log' : 'linear'} onChange={(e) => setMon((m) => { m.curve = (e.target as HTMLSelectElement).value === 'log' ? { type: 'log', k: 2 } : { type: 'linear' }; })}>
+              <option value="linear">Linear</option>
+              <option value="log">Logarithmisch</option>
+            </select>
+            {mon.curve.type === 'log' && (
+              <input type="number" min="0.5" max="8" step="0.5" value={mon.curve.k} style={{ width: '72px' }} aria-label="Kurvenstärke" onInput={(e) => setMon((m) => { m.curve = { type: 'log', k: Math.min(8, Math.max(0.5, Number((e.target as HTMLInputElement).value) || 2)) }; })} />
+            )}
+          </div>
+        </Field>
+        <p class="hint">Trim und Kurve gleichen die Lautstärke der beiden Modi an: Stelle im Modus Direct den Regler im Monitor-Mix auf einen mittleren Wert und ändere den Trim, bis es genauso laut klingt wie in Wave Link. Bei Pegel 100 % und Trim 0 dB steht Mic Monitor auf {monitorVolume(mon.curve, 0, 1)} von 255.</p>
+        <h3>Status</h3>
+        <dl class="kv">
+          <dt>Aktiver Modus</dt><dd>{active === 'direct' ? 'Direct (über das GoXLR)' : 'Wave Link'}</dd>
+          <dt>Kanal und Mix in Wave Link</dt><dd>{live ? (live.resolved ? 'gefunden' : 'nicht gefunden') : '-'}</dd>
+          <dt>Mikrofon im Monitor-Mix</dt><dd>{live ? (live.cell_present ? `Pegel ${live.level === null ? '-' : Math.round(live.level * 100) + ' %'}` : 'keine Zelle (nichts zu stummschalten, voller Pegel)') : '-'}</dd>
+          <dt>Mic Monitor am GoXLR</dt><dd>{active === 'direct' ? `${live?.volume ?? 0} von 255 (Vorschau mit Entwurf: ${previewVol})` : 'aus'}</dd>
+          <dt>Dein Mute (Direkt-Signal)</dt><dd>{active === 'direct' ? (live?.user_mute ? 'stumm' : 'hörbar') : '-'}</dd>
+        </dl>
+        {active === 'direct' && <div class="alert alert-info" role="note">Im Modus Direct ist das Mikrofon im Monitor-Mix absichtlich stumm gesetzt. Ein Mute, den du in Wave Link, am GoXLR (Slot-Mute) oder am Stream Deck setzt, wirkt auf das Direkt-Signal.</div>}
+      </section>      <section class="panel">
         <h2>Routing</h2>
-        <p class="hint">Zeile: Eingang, Spalte: Ausgang.</p>
+        <p class="hint">Zeile: Eingang, Spalte: Ausgang. Mikrofon nach Kopfhörer wird vom Monitoring-Modus gesteuert.</p>
         <div style={{ overflowX: 'auto' }}>
           <table>
             <thead>
@@ -137,7 +183,9 @@ export function DeviceView() {
                       <input
                         type="checkbox"
                         aria-label={`${IN_LABEL[i]} nach ${OUT_LABEL[o]}`}
-                        checked={(cfg.device.routing[i] ?? []).includes(o)}
+                        checked={i === 'mic' && o === 'headphones' ? active === 'direct' : (cfg.device.routing[i] ?? []).includes(o)}
+                        disabled={i === 'mic' && o === 'headphones'}
+                        title={i === 'mic' && o === 'headphones' ? 'Wird vom Monitoring-Modus gesteuert' : undefined}
                         onChange={(e) => toggle(i, o, (e.target as HTMLInputElement).checked)}
                       />
                     </td>

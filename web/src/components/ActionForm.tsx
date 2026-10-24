@@ -7,6 +7,7 @@ function defaultFor(p: ActionParam, groups: Group[]): unknown {
     case 'group': return groups[0]?.id ?? '';
     case 'bool': return false;
     case 'number': return p.min ?? 0;
+    case 'choice': return p.options?.[0] ?? '';
   }
 }
 
@@ -49,6 +50,16 @@ export function ActionForm(props: { value: Action | undefined; actions: ActionIn
               <select value={String(v ?? '')} onChange={(e) => setParam(p.name, (e.target as HTMLSelectElement).value)}>
                 {!known && <option value={String(v ?? '')}>Unbekannt: {String(v ?? '')}</option>}
                 {props.groups.map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+              </select>
+            </Field>
+          );
+        }
+        if (p.kind === 'choice') {
+          const labels: Record<string, string> = { direct: 'Direct (über das GoXLR)', wavelink: 'Wave Link', toggle: 'Umschalten' };
+          return (
+            <Field key={p.name} label={p.name === 'mode' ? 'Modus' : p.name}>
+              <select value={String(v ?? p.options?.[0] ?? '')} onChange={(e) => setParam(p.name, (e.target as HTMLSelectElement).value)}>
+                {(p.options ?? []).map((o) => <option key={o} value={o}>{labels[o] ?? o}</option>)}
               </select>
             </Field>
           );

@@ -345,6 +345,19 @@ pub fn cli(args: &[String]) -> Result<()> {
             println!("{}", brief(&r));
             Ok(())
         }
+        "set-mute" => {
+            // development helper (simulates a mute click in Wave Link): wavelink set-mute <channel> <mix> <true|false>
+            let (Some(ch), Some(mix), Some(muted)) = (args.get(1), args.get(2), args.get(3).and_then(|s| s.parse::<bool>().ok())) else {
+                bail!("usage: wavelink set-mute <channel name> <mix name> <true|false>");
+            };
+            let channels = c.call("getChannels", Value::Null)?;
+            let mixes = c.call("getMixes", Value::Null)?;
+            let cid = channels["channels"].as_array().into_iter().flatten().find(|x| x["name"] == *ch).map(|x| x["id"].clone()).context("channel not found")?;
+            let mid = mixes["mixes"].as_array().into_iter().flatten().find(|x| x["name"] == *mix).map(|x| x["id"].clone()).context("mix not found")?;
+            let r = c.call("setChannel", json!({ "id": cid, "mixes": [{ "id": mid, "isMuted": muted }] }))?;
+            println!("{}", brief(&r));
+            Ok(())
+        }
         "test-write" => test_write(&mut c),
         other => bail!("unknown wavelink subcommand `{other}` (dump, raw, events <s>, subscribe <s>, test-write)"),
     }

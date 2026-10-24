@@ -12,6 +12,7 @@ mod ipc;
 mod led;
 mod logfile;
 mod model;
+mod monitoring;
 mod protocol;
 mod setup;
 mod tray;

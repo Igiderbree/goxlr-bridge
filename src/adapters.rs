@@ -26,6 +26,8 @@ pub enum Msg {
     SetConfig(Box<Config>),
     StreamdeckClients(usize),
     Log(LogLevel, String),
+    /// Clean exit: the core undoes what the monitoring mode owns, then acknowledges.
+    Shutdown(Sender<()>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

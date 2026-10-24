@@ -195,6 +195,7 @@ impl Core {
             Msg::SetConfig(_) => "Konfiguration übernehmen",
             Msg::StreamdeckClients(_) => "Stream-Deck-Zähler",
             Msg::Log(..) => "Log",
+            Msg::Shutdown(_) => "Beenden",
         };
         self.shared.beats.beat(Thread::Core, stage);
         match msg {
@@ -228,6 +229,12 @@ impl Core {
                 self.dispatch(fx, now);
             }
             Msg::Log(level, text) => self.shared.add_log(level, text),
+            Msg::Shutdown(ack) => {
+                let fx = self.engine.shutdown();
+                self.dispatch(fx, now);
+                std::thread::sleep(Duration::from_millis(700)); // let the adapters send the commands
+                let _ = ack.send(());
+            }
         }
     }
 
@@ -305,6 +312,10 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     }
 
     let engine = Engine::new(cfg.clone());
+    let initial_device = engine.effective_device();
+    if cfg.monitoring.mode == crate::model::MonitorMode::Direct {
+        shared.add_log(LogLevel::Info, "Direct Monitoring war gespeichert aktiv und wird nach dem Start wieder gesetzt".into());
+    }
     let core = Core {
         engine,
         shared: shared.clone(),
@@ -317,7 +328,7 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         last_watch: Instant::now(),
     };
     // the device section goes first so the controller writes it right after connecting
-    let _ = ctl_tx.send(ControllerCmd::ApplyDevice(cfg.device.clone()));
+    let _ = ctl_tx.send(ControllerCmd::ApplyDevice(initial_device));
     // initial state: set the active group etc.
     let _ = tx.send(Msg::Action { action: crate::model::Action::Noop, source: Source::Internal, reply: None });
     std::thread::Builder::new().name("core".into()).spawn(move || core.run(rx))?;

@@ -167,6 +167,13 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                     }
                 }
                 ID_QUIT => {
+                    if let Some(c) = CTX.get() {
+                        // let the core undo the monitoring mode first (and log it)
+                        let (ack, done) = std::sync::mpsc::channel();
+                        if c.shared.tx.send(crate::adapters::Msg::Shutdown(ack)).is_ok() {
+                            let _ = done.recv_timeout(std::time::Duration::from_secs(3));
+                        }
+                    }
                     notify(hwnd, NIM_DELETE, std::ptr::null_mut(), "");
                     PostQuitMessage(0);
                 }

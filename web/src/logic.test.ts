@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from './api';
-import { evalCurve, insertPoint, levelWarnings, monitorLevel, monitorOn, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
+import { evalCurve, insertPoint, levelWarnings, monitorVolume, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
 
 describe('Kurven', () => {
   it('linear und log halten die Endpunkte', () => {
@@ -8,7 +8,9 @@ describe('Kurven', () => {
       expect(evalCurve(c, 0)).toBeCloseTo(0);
       expect(evalCurve(c, 1)).toBeCloseTo(1);
     }
-    expect(evalCurve({ type: 'log', k: 2 }, 0.5)).toBeGreaterThan(0.5);
+    // Audio-Taper wie in der Bridge: in der Mitte unter der Linearen (Rust: 0.5 -> ca. 0.09)
+    expect(evalCurve({ type: 'log', k: 2 }, 0.5)).toBeLessThan(0.5);
+    expect(evalCurve({ type: 'log', k: 2 }, 0.5)).toBeCloseTo(9 / 99, 5);
   });
   it('Stützpunkte werden interpoliert', () => {
     const c = { type: 'points', points: [[0, 0], [0.5, 0.2], [1, 1]] } as const;
@@ -47,6 +49,7 @@ function cfg(): Config {
     schema_version: 1, api: { port: 1, token: '***' }, wavelink: { port: null },
     timing: { touch_timeout_ms: 1, send_interval_ms: 1, motor_settle_ms: 1 },
     device: { mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [], neutral_effects: true },
+    monitoring: { mic_channel: 'Chat Mic', monitor_mix: 'Personal Mix', mode: 'wavelink', trim_db: 0, curve: { type: 'linear' }, saved_muted: null, user_mute: false },
     display: { brightness: 50, scribble: 'name' }, groups: [g], active_group: 'g1', buttons: {}, encoders: {},
   };
 }
@@ -78,30 +81,25 @@ describe('Hilfen', () => {
   });
 });
 
-describe('direct monitoring', () => {
-  const base = (): Config => {
-    const c = cfg();
-    c.device.routing = {};
-    c.device.volumes['mic_monitor'] = 80;
-    return c;
-  };
-
-  it('is off without the mic -> headphones route, whatever the level', () => {
-    const c = base();
-    expect(monitorOn(c)).toBe(false);
-    expect(monitorLevel(c)).toBe(0);
+describe('monitoring', () => {
+  it('computes the same Mic Monitor volume as the bridge (curve, then trim)', () => {
+    expect(monitorVolume({ type: 'linear' }, 0, 1)).toBe(255);
+    expect(monitorVolume({ type: 'linear' }, 0, 0.5)).toBe(128);
+    expect(monitorVolume({ type: 'linear' }, -6, 1)).toBe(128);
+    expect(monitorVolume({ type: 'linear' }, 12, 0.5)).toBe(255);
+    expect(monitorVolume({ type: 'log', k: 2 }, 0, 0.5)).toBeLessThan(64);
   });
 
-  it('warns when monitoring is switched on or gets louder, not when it gets quieter', () => {
-    const saved = base();
-    const on = base();
-    on.device.routing['mic'] = ['headphones'];
-    expect(levelWarnings(saved, on).some((w) => w.includes('Direct Monitoring'))).toBe(true);
-    const louder = structuredClone(on);
-    louder.device.volumes['mic_monitor'] = 200;
-    expect(levelWarnings(on, louder).some((w) => w.includes('Direct Monitoring'))).toBe(true);
-    const quieter = structuredClone(on);
-    quieter.device.volumes['mic_monitor'] = 10;
-    expect(levelWarnings(on, quieter)).toHaveLength(0);
+  it('warns when the trim rises by more than 3 dB, not otherwise', () => {
+    const saved = cfg();
+    const louder = cfg();
+    louder.monitoring.trim_db = 5;
+    expect(levelWarnings(saved, louder).some((w) => w.includes('Trim'))).toBe(true);
+    const slightly = cfg();
+    slightly.monitoring.trim_db = 2;
+    expect(levelWarnings(saved, slightly)).toHaveLength(0);
+    const quieter = cfg();
+    quieter.monitoring.trim_db = -10;
+    expect(levelWarnings(saved, quieter)).toHaveLength(0);
   });
 });

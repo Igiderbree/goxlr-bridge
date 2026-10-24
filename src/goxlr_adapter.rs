@@ -219,6 +219,12 @@ impl ControllerDevice for GoxlrAdapter {
                         }
                     }
                     ControllerCmd::SetSlots { slots, leds, brightness, scribble } => display = Some((slots, leds, brightness, scribble)),
+                    ControllerCmd::MicMonitor(v) => {
+                        // live follow of the Wave Link slider; also kept for the rewrite after a reset
+                        self.device.volumes.insert("mic_monitor".into(), v as i64);
+                        bus.beats.beat(Thread::Goxlr, "Mic Monitor");
+                        x.set_channel_volume(Channel::MicMonitor as u8, v)?;
+                    }
                     ControllerCmd::ApplyDevice(d) => {
                         self.device = d;
                         bus.beats.beat(Thread::Goxlr, "Konfiguration schreiben");

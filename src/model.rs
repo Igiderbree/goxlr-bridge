@@ -215,6 +215,8 @@ pub enum Action {
     SlotLevelSet { slot: u8, value: f32 },
     #[serde(rename = "slot.level.step")]
     SlotLevelStep { slot: u8, delta: f32 },
+    #[serde(rename = "monitoring.mode")]
+    MonitoringMode { mode: ModeArg },
     #[serde(rename = "device.reapply")]
     DeviceReapply,
     #[serde(rename = "config.reload")]
@@ -259,6 +261,48 @@ impl Action {
             Action::SlotLevelStep { delta, .. } if !(-1.0..=1.0).contains(delta) => errors.push(format!("{ctx}: delta muss -1..1 sein")),
             _ => {}
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ModeArg {
+    Direct,
+    Wavelink,
+    Toggle,
+}
+
+/// How you hear yourself in the headphones: through the GoXLR ("direct", minimal latency) or
+/// through the Wave Link monitor mix ("wavelink").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MonitorMode {
+    Direct,
+    #[default]
+    Wavelink,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MonitoringConfig {
+    /// Name of the microphone channel in Wave Link (empty = not configured).
+    pub mic_channel: String,
+    /// Name of the monitor mix in Wave Link (empty = not configured).
+    pub monitor_mix: String,
+    pub mode: MonitorMode,
+    /// Level offset of the direct signal in dB so that both modes are equally loud.
+    pub trim_db: f32,
+    /// Wave Link level of the mic in the monitor mix -> Mic Monitor level of the GoXLR.
+    pub curve: Curve,
+    /// Direct mode: the mic cell's mute state before the switch (restored when switching back).
+    pub saved_muted: Option<bool>,
+    /// Direct mode: the user's own mute of the direct signal (the Wave Link cell is muted by the bridge).
+    pub user_mute: bool,
+}
+
+impl Default for MonitoringConfig {
+    fn default() -> Self {
+        MonitoringConfig { mic_channel: String::new(), monitor_mix: String::new(), mode: MonitorMode::Wavelink, trim_db: 0.0, curve: Curve::Linear, saved_muted: None, user_mute: false }
     }
 }
 
@@ -371,8 +415,11 @@ pub struct Config {
     pub active_group: Option<String>,
     pub buttons: BTreeMap<String, Action>,
     pub encoders: BTreeMap<String, EncoderBinding>,
+    pub monitoring: MonitoringConfig,
     /// Internal: default groups were filled from the Wave Link matrix once.
     pub autofill_done: bool,
+    /// Internal: monitoring channel/mix names were preset from the matrix once.
+    pub monitoring_autofilled: bool,
 }
 
 impl Default for Config {
@@ -398,7 +445,9 @@ impl Default for Config {
             active_group: Some("g1".into()),
             buttons,
             encoders: BTreeMap::new(),
+            monitoring: MonitoringConfig::default(),
             autofill_done: false,
+            monitoring_autofilled: false,
         }
     }
 }
@@ -484,6 +533,17 @@ impl Config {
                 e.push(format!("Taste `{name}` ist unbekannt"));
             }
             a.validate(&format!("Taste {name}"), &ids, &mut e);
+        }
+        let m = &self.monitoring;
+        if !(-24.0..=24.0).contains(&m.trim_db) {
+            e.push("monitoring.trim_db muss -24..24 sein".into());
+        }
+        m.curve.validate("monitoring.curve", &mut e);
+        if m.mic_channel.len() > 200 || m.monitor_mix.len() > 200 {
+            e.push("monitoring: Namen sind zu lang".into());
+        }
+        if m.mode == MonitorMode::Direct && (m.mic_channel.trim().is_empty() || m.monitor_mix.trim().is_empty()) {
+            e.push("monitoring: Modus direct braucht Mic-Kanal und Monitor-Mix".into());
         }
         for (name, b) in &self.encoders {
             if !ENCODER_NAMES.contains(&name.as_str()) {

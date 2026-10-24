@@ -4,7 +4,7 @@
 //! `Effect`s come out. Adapters (GoXLR, Wave Link, API) translate. This keeps the fader/echo/touch
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
-use crate::model::{Action, Config, Group, Slot, Source, Target, SLOTS};
+use crate::model::{Action, Config, DeviceConfig, Group, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
 use serde::Serialize;
 use std::{
     collections::{BTreeSet, VecDeque},
@@ -225,6 +225,8 @@ pub enum ControllerCmd {
     SetSlots { slots: Vec<SlotView>, leds: Vec<LedView>, brightness: u8, scribble: String },
     /// Write the device section (mic, routing, volumes, fader assignment) to the controller.
     ApplyDevice(crate::model::DeviceConfig),
+    /// Mic Monitor level (0..=255) of the direct monitoring, followed live from Wave Link.
+    MicMonitor(u8),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -282,8 +284,26 @@ pub struct SlotSnapshot {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct MonitoringSnapshot {
+    pub mode: MonitorMode,
+    /// Channel and mix names were found in Wave Link.
+    pub resolved: bool,
+    /// The mic has a cell in the monitor mix (otherwise there is nothing to mute or follow).
+    pub cell_present: bool,
+    pub user_mute: bool,
+    /// Wave Link level of the mic in the monitor mix.
+    pub level: Option<f32>,
+    /// Mic Monitor volume written to the GoXLR (0..=255).
+    pub volume: u8,
+    pub trim_db: f32,
+    pub mic_channel: String,
+    pub monitor_mix: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct Snapshot {
     pub connections: Connections,
+    pub monitoring: MonitoringSnapshot,
     pub goxlr: GoxlrInfo,
     pub active_group: Option<String>,
     pub slots: Vec<SlotSnapshot>,
@@ -322,6 +342,13 @@ pub struct Engine {
     slots: [SlotState; SLOTS],
     last_view: Option<(Vec<SlotView>, Vec<LedView>)>,
     wl_ready: bool,
+    /// The bridge has just muted the monitor cell itself: "unmuted" events in this window are
+    /// stale echoes, not the user.
+    mon_guard_until: Option<Instant>,
+    mon_reassert: bool,
+    mon_sent: Option<u8>,
+    mon_pending: Option<u8>,
+    mon_last_sent: Option<Instant>,
 }
 
 impl Engine {
@@ -337,6 +364,11 @@ impl Engine {
             slots: Default::default(),
             last_view: None,
             wl_ready: false,
+            mon_guard_until: None,
+            mon_reassert: false,
+            mon_sent: None,
+            mon_pending: None,
+            mon_last_sent: None,
         }
     }
 
@@ -383,7 +415,10 @@ impl Engine {
                         })
                     })
                     .unwrap_or_default();
-                let muted = t.as_ref().and_then(|t| self.matrix.muted(t)).unwrap_or(false);
+                let muted = t
+                    .as_ref()
+                    .map(|t| if self.is_mon_cell(t) { self.cfg.monitoring.user_mute } else { self.matrix.muted(t).unwrap_or(false) })
+                    .unwrap_or(false);
                 let value_text = (self.cfg.display.scribble == "value")
                     .then(|| t.as_ref().and_then(|t| self.matrix.level(t)).map(|l| format!("{:.0}%", l * 100.0)))
                     .flatten();
@@ -539,6 +574,7 @@ impl Engine {
 
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         let mut fx = Vec::new();
+        self.mon_tick(now, &mut fx);
         for s in 0..SLOTS {
             if self.slots[s].pending.is_some() {
                 let before = fx.len();
@@ -654,12 +690,28 @@ impl Engine {
                     fx.push(Effect::PersistConfig(Box::new(cfg)));
                     self.last_view = None;
                 }
+                if let Some(cfg) = autofill_monitoring(&self.cfg, &self.matrix) {
+                    self.cfg = cfg.clone();
+                    fx.push(Effect::Log(LogLevel::Info, format!("Monitoring: Mic-Kanal `{}` und Monitor-Mix `{}` aus Wave Link übernommen", cfg.monitoring.mic_channel, cfg.monitoring.monitor_mix)));
+                    fx.push(Effect::PersistConfig(Box::new(cfg)));
+                }
                 self.sync_all(now, first, &mut fx);
+                if self.cfg.monitoring.mode == MonitorMode::Direct {
+                    self.mon_assert_muted(now, &mut fx);
+                    self.mon_push_volume(now, &mut fx, true);
+                }
                 self.refresh_display(&mut fx);
                 fx.push(Effect::Publish);
             }
             AudioEvent::Channel(p) => {
+                let user_unmuted = self.cfg.monitoring.mode == MonitorMode::Direct
+                    && matches!(self.mon_target(), Some(Target::Cell { channel, mix })
+                        if p.id == channel && p.mixes.iter().any(|c| c.id == mix && c.muted == Some(false)));
                 self.matrix.apply_channel(&p);
+                if user_unmuted {
+                    self.mon_user_unmute(now, &mut fx);
+                }
+                self.mon_push_volume(now, &mut fx, false);
                 for s in 0..SLOTS {
                     self.sync_slot(s, now, false, &mut fx);
                 }
@@ -689,10 +741,14 @@ impl Engine {
         if cfg.active_group.as_ref().is_none_or(|a| cfg.group(a).is_none()) {
             cfg.active_group = cfg.groups.first().map(|g| g.id.clone());
         }
-        if cfg.device != self.cfg.device {
-            fx.push(Effect::Controller(ControllerCmd::ApplyDevice(cfg.device.clone())));
-        }
+        let before = self.effective_device();
         self.cfg = cfg;
+        if self.effective_device() != before {
+            fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.effective_device())));
+        }
+        if self.cfg.monitoring.mode == MonitorMode::Direct {
+            self.mon_assert_muted(now, &mut fx);
+        }
         self.last_view = None;
         self.sync_all(now, true, &mut fx);
         self.refresh_display(&mut fx);
@@ -737,6 +793,15 @@ impl Engine {
             Action::SlotMuteToggle { slot } | Action::SlotMuteSet { slot, .. } => {
                 let slot = slot as usize;
                 if let Some(t) = self.target(slot) {
+                    if self.is_mon_cell(&t) {
+                        // the Wave Link cell is muted by the bridge; the user's mute is the direct signal's
+                        let muted = match a {
+                            Action::SlotMuteSet { muted, .. } => muted,
+                            _ => !self.cfg.monitoring.user_mute,
+                        };
+                        self.mon_set_user_mute(muted, now, &mut fx);
+                        return fx;
+                    }
                     let cur = self.matrix.muted(&t).unwrap_or(false);
                     let muted = match a {
                         Action::SlotMuteSet { muted, .. } => muted,
@@ -757,7 +822,15 @@ impl Engine {
                     self.set_position(s, (x + delta).clamp(0.0, 1.0), now, &mut fx);
                 }
             }
-            Action::DeviceReapply => fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.cfg.device.clone()))),
+            Action::MonitoringMode { mode } => {
+                let want = match mode {
+                    ModeArg::Direct => MonitorMode::Direct,
+                    ModeArg::Wavelink => MonitorMode::Wavelink,
+                    ModeArg::Toggle => if self.cfg.monitoring.mode == MonitorMode::Direct { MonitorMode::Wavelink } else { MonitorMode::Direct },
+                };
+                self.set_mode(want, now, &mut fx);
+            }
+            Action::DeviceReapply => fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.effective_device()))),
             Action::ConfigReload => fx.push(Effect::ReloadConfig),
         }
         fx
@@ -773,6 +846,193 @@ impl Engine {
         self.slots[slot].touched_at = None;
         self.user_level(slot, level, now, fx);
         self.motor(slot, (x.clamp(0.0, 1.0) * 255.0).round() as u8, now, fx);
+    }
+
+    // -------------------------------------------------------- monitoring (direct / wavelink)
+    //
+    // Direct: the GoXLR routes mic -> headphones, the mic's cell in the Wave Link monitor mix is
+    // muted by the bridge (no doubling), but its slider stays live and drives the GoXLR's Mic
+    // Monitor level. The user's own mute therefore cannot live in that cell: it is kept as
+    // `monitoring.user_mute` and applies to the direct signal. An "unmute" event for the cell
+    // (the user pressed mute in Wave Link) toggles it, an unmute right after our own mute is stale.
+
+    fn mon_target(&self) -> Option<Target> {
+        crate::monitoring::resolve(&self.matrix, &self.cfg.monitoring.mic_channel, &self.cfg.monitoring.monitor_mix)
+            .map(|(channel, mix)| Target::Cell { channel, mix })
+    }
+
+    fn is_mon_cell(&self, t: &Target) -> bool {
+        self.cfg.monitoring.mode == MonitorMode::Direct && self.mon_target().as_ref() == Some(t)
+    }
+
+    /// Wave Link level of the mic in the monitor mix; 1.0 if there is no such cell.
+    fn mon_level(&self) -> f32 {
+        self.mon_target().and_then(|t| self.matrix.level(&t)).unwrap_or(1.0)
+    }
+
+    fn mon_volume(&self) -> u8 {
+        let m = &self.cfg.monitoring;
+        if m.user_mute {
+            0
+        } else {
+            crate::monitoring::volume(&m.curve, m.trim_db, self.mon_level())
+        }
+    }
+
+    fn device_for(&self, mode: MonitorMode) -> DeviceConfig {
+        let vol = if mode == MonitorMode::Direct { self.mon_volume() } else { 0 };
+        crate::monitoring::device_for(&self.cfg.device, mode, vol)
+    }
+
+    /// The device section to write: configuration plus what the monitoring mode owns.
+    pub fn effective_device(&self) -> DeviceConfig {
+        self.device_for(self.cfg.monitoring.mode)
+    }
+
+    /// Mutes the mic cell in the monitor mix (our job in direct mode) and opens the guard window.
+    fn mon_assert_muted(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        let Some(t) = self.mon_target() else { return };
+        if self.matrix.level(&t).is_none() {
+            return; // no cell, nothing to double
+        }
+        if self.matrix.muted(&t) != Some(true) {
+            self.matrix.set_muted(&t, true);
+            fx.push(Effect::Audio(AudioCmd::SetMuted { target: t, muted: true }));
+        }
+        self.mon_guard_until = Some(now + Duration::from_millis(1200));
+    }
+
+    fn mon_push_volume(&mut self, now: Instant, fx: &mut Vec<Effect>, force: bool) {
+        if self.cfg.monitoring.mode != MonitorMode::Direct {
+            return;
+        }
+        let v = self.mon_volume();
+        if !force && self.mon_sent == Some(v) {
+            self.mon_pending = None;
+            return;
+        }
+        let due = force || self.mon_last_sent.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(30));
+        if due {
+            self.mon_sent = Some(v);
+            self.mon_last_sent = Some(now);
+            self.mon_pending = None;
+            fx.push(Effect::Controller(ControllerCmd::MicMonitor(v)));
+        } else {
+            self.mon_pending = Some(v);
+        }
+    }
+
+    fn mon_tick(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        if self.mon_pending.is_some() {
+            self.mon_push_volume(now, fx, false);
+        }
+        if self.mon_reassert && self.mon_guard_until.is_none_or(|g| now >= g) {
+            self.mon_reassert = false;
+            if self.cfg.monitoring.mode == MonitorMode::Direct {
+                self.mon_assert_muted(now, fx); // the stale unmute is undone, without counting as the user
+            }
+        }
+    }
+
+    fn mon_set_user_mute(&mut self, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
+        if self.cfg.monitoring.user_mute == muted {
+            return;
+        }
+        self.cfg.monitoring.user_mute = muted;
+        fx.push(Effect::Log(LogLevel::Info, format!("Direct Monitoring: {}", if muted { "stumm" } else { "wieder hörbar" })));
+        self.mon_push_volume(now, fx, true);
+        fx.push(Effect::PersistConfig(Box::new(self.cfg.clone())));
+        self.refresh_display(fx);
+        fx.push(Effect::Publish);
+    }
+
+    /// The user pressed mute for the mic in the monitor mix in Wave Link (cell became unmuted).
+    fn mon_user_unmute(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        if self.mon_guard_until.is_some_and(|g| now < g) {
+            self.mon_reassert = true; // our own mute is still arriving: not the user
+            return;
+        }
+        let muted = !self.cfg.monitoring.user_mute;
+        self.mon_assert_muted(now, fx); // the cell stays muted, the user''s mute goes to the direct signal
+        self.mon_set_user_mute(muted, now, fx);
+    }
+
+    fn set_mode(&mut self, want: MonitorMode, now: Instant, fx: &mut Vec<Effect>) {
+        let cur = self.cfg.monitoring.mode;
+        match want {
+            MonitorMode::Direct => {
+                let Some(t) = self.mon_target() else {
+                    fx.push(Effect::Log(LogLevel::Warn, "Direct Monitoring nicht möglich: Mic-Kanal oder Monitor-Mix wurde in Wave Link nicht gefunden (Namen in der Gerät-Seite prüfen)".into()));
+                    return;
+                };
+                if cur != MonitorMode::Direct {
+                    self.cfg.monitoring.saved_muted = self.matrix.muted(&t);
+                    self.cfg.monitoring.user_mute = false;
+                    self.cfg.monitoring.mode = MonitorMode::Direct;
+                    fx.push(Effect::Log(LogLevel::Info, "Monitoring: direct (GoXLR-Routing Mic -> Kopfhörer, Mic im Monitor-Mix stumm gesetzt)".into()));
+                }
+                self.mon_assert_muted(now, fx);
+                self.mon_sent = None;
+                self.mon_push_volume(now, fx, true);
+            }
+            MonitorMode::Wavelink => {
+                if cur == MonitorMode::Direct {
+                    if let Some(t) = self.mon_target() {
+                        if self.matrix.level(&t).is_some() {
+                            let restore = self.cfg.monitoring.saved_muted.unwrap_or(false);
+                            self.matrix.set_muted(&t, restore);
+                            fx.push(Effect::Audio(AudioCmd::SetMuted { target: t, muted: restore }));
+                        }
+                    }
+                    fx.push(Effect::Log(LogLevel::Info, "Monitoring: wavelink (Direct aus, Mic im Monitor-Mix wie vor dem Umschalten)".into()));
+                }
+                self.cfg.monitoring.mode = MonitorMode::Wavelink;
+                self.cfg.monitoring.saved_muted = None;
+                self.cfg.monitoring.user_mute = false;
+                self.mon_reassert = false;
+                self.mon_sent = None;
+                self.mon_pending = None;
+            }
+        }
+        fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.effective_device())));
+        fx.push(Effect::PersistConfig(Box::new(self.cfg.clone())));
+        self.refresh_display(fx);
+        fx.push(Effect::Publish);
+    }
+
+    /// Clean exit: leave Wave Link as it was (mic audible in the monitor mix unless it was muted before)
+    /// and switch the GoXLR route off, but keep `mode = direct` stored so the next start restores it.
+    pub fn shutdown(&mut self) -> Vec<Effect> {
+        let mut fx = Vec::new();
+        if self.cfg.monitoring.mode == MonitorMode::Direct {
+            let mut restored = "Mic im Monitor-Mix unverändert".to_string();
+            if let Some(t) = self.mon_target() {
+                if self.matrix.level(&t).is_some() {
+                    let restore = self.cfg.monitoring.saved_muted.unwrap_or(false);
+                    fx.push(Effect::Audio(AudioCmd::SetMuted { target: t, muted: restore }));
+                    restored = format!("Mic im Monitor-Mix wieder {}", if restore { "stumm (wie vor dem Umschalten)" } else { "hörbar" });
+                }
+            }
+            fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.device_for(MonitorMode::Wavelink))));
+            fx.push(Effect::Log(LogLevel::Info, format!("Beenden: Direct Monitoring ausgeschaltet ({restored}, GoXLR-Routing Mic -> Kopfhörer aus). Der Modus bleibt gespeichert und wird beim nächsten Start wieder gesetzt.")));
+        }
+        fx
+    }
+
+    fn monitoring_snapshot(&self) -> MonitoringSnapshot {
+        let t = self.mon_target();
+        let level = t.as_ref().and_then(|t| self.matrix.level(t));
+        MonitoringSnapshot {
+            mode: self.cfg.monitoring.mode,
+            resolved: t.is_some(),
+            cell_present: level.is_some(),
+            user_mute: self.cfg.monitoring.user_mute,
+            level,
+            volume: if self.cfg.monitoring.mode == MonitorMode::Direct { self.mon_volume() } else { 0 },
+            trim_db: self.cfg.monitoring.trim_db,
+            mic_channel: self.cfg.monitoring.mic_channel.clone(),
+            monitor_mix: self.cfg.monitoring.monitor_mix.clone(),
+        }
     }
 
     // -------------------------------------------------------- snapshot
@@ -796,6 +1056,7 @@ impl Engine {
             })
             .collect();
         Snapshot {
+            monitoring: self.monitoring_snapshot(),
             connections: Connections { goxlr: self.conn_goxlr, wavelink: self.conn_wl, streamdeck_clients: self.streamdeck_clients },
             goxlr: {
                 // percent for the UI: raw device level 0..4095
@@ -846,6 +1107,28 @@ pub fn autofill(cfg: &Config, m: &Matrix) -> Option<Config> {
                 }
             }
             _ => {}
+        }
+    }
+    Some(c)
+}
+
+/// First contact: presets the monitoring names from the matrix (first hardware channel, "Personal" mix
+/// or the first mix). Returns the new config if anything changed.
+pub fn autofill_monitoring(cfg: &Config, m: &Matrix) -> Option<Config> {
+    if cfg.monitoring_autofilled || m.channels.is_empty() || m.mixes.is_empty() {
+        return None;
+    }
+    let mut c = cfg.clone();
+    c.monitoring_autofilled = true;
+    if c.monitoring.mic_channel.trim().is_empty() {
+        let hw: Vec<&MChannel> = m.channels.iter().filter(|ch| ch.kind == "Hardware").collect();
+        if let Some(ch) = hw.iter().find(|ch| ch.name.to_lowercase().contains("mic")).or(hw.first()) {
+            c.monitoring.mic_channel = ch.name.clone();
+        }
+    }
+    if c.monitoring.monitor_mix.trim().is_empty() {
+        if let Some(mx) = m.mixes.iter().find(|x| x.name.to_lowercase().contains("personal")).or(m.mixes.first()) {
+            c.monitoring.monitor_mix = mx.name.clone();
         }
     }
     Some(c)
@@ -1110,4 +1393,260 @@ mod tests {
         assert_eq!(j["slots"][0]["target"]["kind"], "cell");
         assert_eq!(j["connections"]["wavelink"], "disconnected");
     }
-}
+
+    // ------------------------------------------------------------ monitoring
+
+    fn mon_matrix() -> Matrix {
+        let mut m = matrix();
+        m.channels.push(MChannel {
+            id: "mic".into(),
+            name: "Chat Mic".into(),
+            kind: "Hardware".into(),
+            level: 1.0,
+            muted: false,
+            mixes: vec![MCell { id: "m1".into(), level: 0.5, muted: false }],
+        });
+        m
+    }
+
+    fn mon_cfg() -> Config {
+        let mut c = cfg();
+        c.monitoring.mic_channel = "Chat Mic".into();
+        c.monitoring.monitor_mix = "Personal".into();
+        c.monitoring_autofilled = true;
+        c.groups[0].slots[0].channel = Some("mic".into()); // slot 1 of g1 = the mic in the monitor mix
+        c
+    }
+
+    fn mon_engine() -> (Engine, Instant) {
+        let t0 = Instant::now();
+        let mut e = Engine::new(mon_cfg());
+        e.audio_event(AudioEvent::Matrix(mon_matrix()), t0);
+        (e, t0)
+    }
+
+    fn mic_cell() -> Target {
+        Target::Cell { channel: "mic".into(), mix: "m1".into() }
+    }
+
+    fn mutes(fx: &[Effect]) -> Vec<(Target, bool)> {
+        fx.iter().filter_map(|f| if let Effect::Audio(AudioCmd::SetMuted { target, muted }) = f { Some((target.clone(), *muted)) } else { None }).collect()
+    }
+
+    fn monitor_volumes(fx: &[Effect]) -> Vec<u8> {
+        fx.iter().filter_map(|f| if let Effect::Controller(ControllerCmd::MicMonitor(v)) = f { Some(*v) } else { None }).collect()
+    }
+
+    fn devices(fx: &[Effect]) -> Vec<DeviceConfig> {
+        fx.iter().filter_map(|f| if let Effect::Controller(ControllerCmd::ApplyDevice(d)) = f { Some(d.clone()) } else { None }).collect()
+    }
+
+    fn persisted(fx: &[Effect]) -> Option<Config> {
+        fx.iter().rev().find_map(|f| if let Effect::PersistConfig(c) = f { Some((**c).clone()) } else { None })
+    }
+
+    fn unmute_event(muted: bool) -> AudioEvent {
+        AudioEvent::Channel(ChannelPatch { id: "mic".into(), mixes: vec![CellPatch { id: "m1".into(), level: None, muted: Some(muted) }], ..Default::default() })
+    }
+
+    fn level_event(level: f32) -> AudioEvent {
+        AudioEvent::Channel(ChannelPatch { id: "mic".into(), mixes: vec![CellPatch { id: "m1".into(), level: Some(level), muted: None }], ..Default::default() })
+    }
+
+    fn direct() -> Action {
+        Action::MonitoringMode { mode: ModeArg::Direct }
+    }
+
+    #[test]
+    fn direct_switch_mutes_the_cell_routes_the_mic_and_persists() {
+        let (mut e, t0) = mon_engine();
+        let fx = e.action(direct(), Source::Web, t0 + ms(100));
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)]);
+        let d = &devices(&fx)[0];
+        assert!(d.routing["mic"].contains(&"headphones".to_string()));
+        assert_eq!(d.volumes["mic_monitor"], 128, "level 0.5 -> 128 of 255");
+        let saved = persisted(&fx).unwrap();
+        assert_eq!(saved.monitoring.mode, MonitorMode::Direct);
+        assert_eq!(saved.monitoring.saved_muted, Some(false));
+        assert_eq!(e.snapshot(t0).monitoring.volume, 128);
+    }
+
+    #[test]
+    fn the_wave_link_slider_drives_mic_monitor_live_with_curve_and_trim() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        let fx = e.audio_event(level_event(0.25), t0 + ms(2000));
+        assert_eq!(monitor_volumes(&fx), vec![64]);
+        e.cfg.monitoring.trim_db = -6.0;
+        let fx = e.audio_event(level_event(0.6), t0 + ms(2100));
+        assert_eq!(monitor_volumes(&fx), vec![77], "0.6 of full scale, -6 dB: 153 * 0.5012");
+        // fast slider moves are rate limited and the newest value wins
+        let a = e.audio_event(level_event(0.7), t0 + ms(2200));
+        let b = e.audio_event(level_event(0.8), t0 + ms(2210));
+        assert_eq!(monitor_volumes(&a).len() + monitor_volumes(&b).len(), 1);
+        let fx = e.tick(t0 + ms(2300));
+        assert_eq!(monitor_volumes(&fx), vec![(255.0f32 * 0.8 * 0.501_187).round() as u8]);
+    }
+
+    #[test]
+    fn a_mute_pressed_in_wave_link_mutes_the_direct_signal_not_the_cell() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        // later than the guard window: this is the user
+        let fx = e.audio_event(unmute_event(false), t0 + ms(2000));
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)], "the cell stays muted by the bridge");
+        assert_eq!(monitor_volumes(&fx), vec![0], "the direct signal is muted");
+        let s = e.snapshot(t0 + ms(2000));
+        assert!(s.monitoring.user_mute && s.slots[0].muted, "slot and status show the user's mute");
+        // pressing again unmutes the direct signal
+        let fx = e.audio_event(unmute_event(false), t0 + ms(5000));
+        assert_eq!(monitor_volumes(&fx), vec![128]);
+        assert!(!e.snapshot(t0 + ms(5000)).monitoring.user_mute);
+        assert!(persisted(&fx).is_some_and(|c| !c.monitoring.user_mute));
+    }
+
+    #[test]
+    fn an_unmute_right_after_our_own_mute_is_not_the_user() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        let fx = e.audio_event(unmute_event(false), t0 + ms(400)); // stale event inside the guard window
+        assert!(monitor_volumes(&fx).is_empty() && !e.snapshot(t0).monitoring.user_mute);
+        let fx = e.tick(t0 + ms(1500)); // guard over, still unmuted: re-assert once, silently
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)]);
+        assert!(!e.snapshot(t0).monitoring.user_mute);
+        assert!(mutes(&e.tick(t0 + ms(1600))).is_empty(), "only once");
+    }
+
+    #[test]
+    fn mute_on_the_mic_slot_acts_on_the_direct_signal() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        let fx = e.action(Action::SlotMuteToggle { slot: 0 }, Source::Goxlr, t0 + ms(2000));
+        assert!(mutes(&fx).is_empty(), "no Wave Link mute: the cell is already muted by the bridge");
+        assert_eq!(monitor_volumes(&fx), vec![0]);
+        let view = fx.iter().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None }).unwrap();
+        assert!(view[0].muted, "the LED shows the user's mute");
+        // other slots keep their normal behaviour
+        let fx = e.action(Action::SlotMuteToggle { slot: 1 }, Source::Goxlr, t0 + ms(2100));
+        assert_eq!(mutes(&fx).len(), 1);
+    }
+
+    #[test]
+    fn in_wavelink_mode_the_mic_slot_is_a_normal_slot() {
+        let (mut e, t0) = mon_engine();
+        let fx = e.action(Action::SlotMuteToggle { slot: 0 }, Source::Goxlr, t0 + ms(100));
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)]);
+        assert!(monitor_volumes(&fx).is_empty());
+    }
+
+    #[test]
+    fn back_to_wavelink_restores_the_state_before_the_switch() {
+        for before in [false, true] {
+            let (mut e, t0) = mon_engine();
+            e.audio_event(unmute_event(before), t0 + ms(10));
+            e.action(direct(), Source::Web, t0 + ms(100));
+            assert_eq!(e.config().monitoring.saved_muted, Some(before));
+            let fx = e.action(Action::MonitoringMode { mode: ModeArg::Wavelink }, Source::Web, t0 + ms(3000));
+            assert_eq!(mutes(&fx), vec![(mic_cell(), before)]);
+            let d = &devices(&fx)[0];
+            assert!(!d.routing["mic"].contains(&"headphones".to_string()));
+            assert_eq!(d.volumes["mic_monitor"], 0);
+            assert_eq!(persisted(&fx).unwrap().monitoring.mode, MonitorMode::Wavelink);
+        }
+    }
+
+    #[test]
+    fn toggle_flips_the_mode() {
+        let (mut e, t0) = mon_engine();
+        e.action(Action::MonitoringMode { mode: ModeArg::Toggle }, Source::Streamdeck, t0 + ms(100));
+        assert_eq!(e.config().monitoring.mode, MonitorMode::Direct);
+        e.action(Action::MonitoringMode { mode: ModeArg::Toggle }, Source::Streamdeck, t0 + ms(200));
+        assert_eq!(e.config().monitoring.mode, MonitorMode::Wavelink);
+    }
+
+    #[test]
+    fn the_mode_survives_a_restart_and_is_set_again() {
+        let mut c = mon_cfg();
+        c.monitoring.mode = MonitorMode::Direct;
+        c.monitoring.saved_muted = Some(false);
+        let t0 = Instant::now();
+        let mut e = Engine::new(c);
+        assert!(e.effective_device().routing["mic"].contains(&"headphones".to_string()), "the device is written in direct mode right away");
+        let fx = e.audio_event(AudioEvent::Matrix(mon_matrix()), t0);
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)], "the cell is muted again after the restart");
+        assert_eq!(monitor_volumes(&fx), vec![128]);
+        assert_eq!(e.config().monitoring.saved_muted, Some(false), "the state before the switch is not overwritten");
+    }
+
+    #[test]
+    fn after_a_goxlr_reset_the_effective_device_still_has_direct_monitoring() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        e.audio_event(level_event(0.25), t0 + ms(2000));
+        let d = e.effective_device();
+        assert!(d.routing["mic"].contains(&"headphones".to_string()));
+        assert_eq!(d.volumes["mic_monitor"], 64, "the adapter rewrites the current level, not a stale one");
+        let fx = e.action(Action::DeviceReapply, Source::Web, t0 + ms(2100));
+        assert_eq!(devices(&fx)[0], d);
+    }
+
+    #[test]
+    fn without_a_cell_there_is_nothing_to_mute() {
+        let t0 = Instant::now();
+        let mut m = mon_matrix();
+        m.channels.iter_mut().find(|c| c.id == "mic").unwrap().mixes.clear();
+        let mut e = Engine::new(mon_cfg());
+        e.audio_event(AudioEvent::Matrix(m), t0);
+        let fx = e.action(direct(), Source::Web, t0 + ms(100));
+        assert!(mutes(&fx).is_empty());
+        assert_eq!(devices(&fx)[0].volumes["mic_monitor"], 255, "no slider to follow: full level");
+        let s = e.snapshot(t0).monitoring;
+        assert!(s.resolved && !s.cell_present);
+    }
+
+    #[test]
+    fn unknown_names_refuse_direct_mode() {
+        let t0 = Instant::now();
+        let mut c = mon_cfg();
+        c.monitoring.mic_channel = "Does not exist".into();
+        let mut e = Engine::new(c);
+        e.audio_event(AudioEvent::Matrix(mon_matrix()), t0);
+        let fx = e.action(direct(), Source::Web, t0 + ms(100));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Log(LogLevel::Warn, _))));
+        assert_eq!(e.config().monitoring.mode, MonitorMode::Wavelink);
+        assert!(devices(&fx).is_empty() && mutes(&fx).is_empty());
+    }
+
+    #[test]
+    fn a_clean_exit_restores_wave_link_logs_it_and_keeps_the_mode() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        let fx = e.shutdown();
+        assert_eq!(mutes(&fx), vec![(mic_cell(), false)], "never left muted silently");
+        assert!(!devices(&fx)[0].routing["mic"].contains(&"headphones".to_string()));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Log(LogLevel::Info, m) if m.contains("Beenden"))));
+        assert_eq!(e.config().monitoring.mode, MonitorMode::Direct, "the stored mode survives");
+        // nothing to undo in wavelink mode
+        let (mut e2, _) = mon_engine();
+        assert!(e2.shutdown().is_empty());
+    }
+
+    #[test]
+    fn matrix_refresh_after_a_wave_link_restart_mutes_the_cell_again() {
+        let (mut e, t0) = mon_engine();
+        e.action(direct(), Source::Web, t0 + ms(100));
+        let fx = e.audio_event(AudioEvent::Matrix(mon_matrix()), t0 + ms(9000)); // fresh matrix: cell unmuted again
+        assert_eq!(mutes(&fx), vec![(mic_cell(), true)]);
+    }
+
+    #[test]
+    fn autofill_presets_monitoring_names_once() {
+        let mut c = Config::default();
+        c.autofill_done = true;
+        let m = mon_matrix();
+        let filled = autofill_monitoring(&c, &m).unwrap();
+        assert_eq!(filled.monitoring.mic_channel, "Chat Mic");
+        assert_eq!(filled.monitoring.monitor_mix, "Personal");
+        assert!(autofill_monitoring(&filled, &m).is_none());
+        assert!(filled.validate().is_empty());
+    }}

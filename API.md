@@ -67,6 +67,7 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
 | `slot.mute.set` | `slot`, `muted` bool | Mute setzen |
 | `slot.level.set` | `slot`, `value` 0..1 | Fader-Position (vor Kurve) setzen |
 | `slot.level.step` | `slot`, `delta` (-1..1) | Fader-Position relativ ändern |
+| `monitoring.mode` | `mode` = `direct` \| `wavelink` \| `toggle` | Monitoring-Modus umschalten (siehe unten) |
 | `device.reapply` | – | GoXLR-Konfiguration neu schreiben |
 | `config.reload` | – | Konfigurationsdatei neu einlesen |
 
@@ -84,6 +85,8 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
    "faders": ["line_in","console","sample","music"]
  },
  "display": {"brightness": 100, "scribble": "name"},
+ "monitoring": {"mic_channel":"Chat Mic (2- TC-HELICON GoXLR)","monitor_mix":"Personal Mix","mode":"wavelink",
+                "trim_db":0.0,"curve":{"type":"linear"},"saved_muted":null,"user_mute":false},
  "groups": [Group, ...],
  "active_group": "g1",
  "buttons": {"EffectSelect1": {"type":"group.select","id":"g1"}, "Fader1Mute": {"type":"slot.mute.toggle","slot":0}},
@@ -101,11 +104,23 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
 - Standardbelegung (frische Installation): Mute-Tasten unter den Fadern = `slot.mute.toggle` Slot 0..3, Sampler-Bank A/B/C = `group.select` `g1`/`g2`/`g3`; alles andere unbelegt (`noop`).
 - Änderungen an `config.json` von Hand werden innerhalb von ca. 2 s erkannt und live übernommen (ungültige Dateien werden ignoriert und im Log gemeldet).
 
+### Monitoring-Modus
+Zwei Wege, sich im Kopfhörer zu hören; Wave Link bleibt die Einstellstelle.
+- `wavelink`: Mikrofon läuft über Wave Link in den Monitor-Mix (Standard). Das GoXLR-Routing Mic -> Kopfhörer ist aus, Mic Monitor 0.
+- `direct`: Das GoXLR routet Mic -> Kopfhörer. Die Bridge stellt das Mikrofon im Monitor-Mix in Wave Link **stumm** (gegen Doppeltes Hören),
+  der Regler dieses Kanals in diesem Mix bleibt beweglich und steuert live "Mic Monitor" am GoXLR: `Mic Monitor = 255 * Kurve(Pegel) * 10^(trim_db/20)`.
+  Ein Mute, den der Nutzer setzt (Wave-Link-Mute-Taste an diesem Kanal/Mix, Slot-Mute am GoXLR, Stream Deck), wirkt als `user_mute` auf das Direkt-Signal; die Zelle in Wave Link bleibt stumm.
+- `mic_channel` / `monitor_mix`: Namen in Wave Link (ohne Beachtung der Groß-/Kleinschreibung); beim ersten Wave-Link-Kontakt vorbelegt (erster Hardware-Kanal mit "mic", Mix mit "Personal").
+- `saved_muted` / `user_mute` sind Laufzeitzustand (werden gespeichert); `mode` überlebt Neustart und GoXLR-Reset. Beim sauberen Beenden macht die Bridge Direct rückgängig (Mic im Monitor-Mix wie vorher, GoXLR-Route aus), loggt das und behält `mode`.
+- `PUT /api/config` darf `mode` nicht ersetzen wollen: Umschalten nur über die Action `monitoring.mode`.
+
 ### Snapshot (`GET /api/state` und WebSocket `state`)
 ```json
 {
  "connections": {"goxlr":"connected","wavelink":"connected","streamdeck_clients":1},
  "goxlr": {"firmware":"1.4.3 (build 110)","serial":"S210806377CQK","mic_level":12},
+ "monitoring": {"mode":"direct","resolved":true,"cell_present":true,"user_mute":false,"level":0.5,"volume":128,
+                "trim_db":0.0,"mic_channel":"Chat Mic (2- TC-HELICON GoXLR)","monitor_mix":"Personal Mix"},
  "active_group": "g1",
  "slots": [
    {"index":0,"name":"Chat","color":"#3B82F6","target":{"kind":"cell","channel":"..","mix":".."},
@@ -133,7 +148,7 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
 | `GET /api/groups` | `[{"id","name","kind","color","alt"}]` (für Dropdowns; `alt` = Id der Alt-Gruppe oder `null`) |
 | `GET /api/config` / `PUT /api/config` | siehe oben |
 | `GET /api/config/export` | Konfiguration als Download (Token maskiert) |
-| `GET /api/actions` | Registry: `[{"type","label","params":[{"name","kind":"slot|group|bool|number","min","max"}]}]` |
+| `GET /api/actions` | Registry: `[{"type","label","params":[{"name","kind":"slot|group|bool|number|choice","min","max","options"}]}]` (`options` nur bei `choice`) |
 | `POST /api/actions` | Body: Action (+ optional `"source":"web|streamdeck|api"`); Antwort `{"ok":true}`; ungültige Action oder Parameter: `422 {"errors":[..]}` |
 | `GET /api/backups` | `[{"name":"config-20261024-031500.json","time":"2026-10-24T03:15:00Z","size":1234}]` |
 | `POST /api/backups/<name>/restore` | Backup wiederherstellen |

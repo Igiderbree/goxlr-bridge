@@ -10,8 +10,9 @@ export function evalCurve(curve: Curve, x: number): number {
     case 'linear':
       return xc;
     case 'log': {
+      // Audio-Taper wie in der Bridge (Curve::Log): unterhalb der Linearen, am Ende steil
       const k = curve.k > 0 ? curve.k : 2;
-      return Math.log1p(k * xc) / Math.log1p(k);
+      return (Math.pow(10, k * xc) - 1) / (Math.pow(10, k) - 1);
     }
     case 'points': {
       const p = curve.points;
@@ -149,20 +150,19 @@ export function levelWarnings(saved: Config, draft: Config): string[] {
   const hs = saved.device.volumes['headphones'] ?? 0;
   const hd = draft.device.volumes['headphones'] ?? 0;
   if (hd > hs) w.push(`Kopfhörerpegel steigt von ${hs} auf ${hd} (0 bis 255). Bitte Kopfhörer vorher abnehmen oder prüfen.`);
-  const was = monitorLevel(saved);
-  const now = monitorLevel(draft);
-  if (now > was) w.push(`Direct Monitoring wird lauter (von ${was} auf ${now} von 255). Bitte Kopfhörer vorher abnehmen oder prüfen.`);
+  const dt = draft.monitoring.trim_db - saved.monitoring.trim_db;
+  if (dt > TRIM_JUMP_DB) {
+    w.push(`Der Trim des Direct Monitorings steigt um ${round(dt, 1)} dB (auf ${draft.monitoring.trim_db} dB). Das kann zu einem hörbaren Pegelsprung im Kopfhörer führen.`);
+  }
   return w;
 }
 
-/** Direct Monitoring (Mikrofon im Kopfhörer, direkt im GoXLR) ist an, wenn Mikrofon -> Kopfhörer geroutet ist. */
-export function monitorOn(c: Config): boolean {
-  return (c.device.routing['mic'] ?? []).includes('headphones');
-}
+export const TRIM_JUMP_DB = 3;
 
-/** Wirksamer Monitor-Pegel (0, solange Direct Monitoring aus ist). */
-export function monitorLevel(c: Config): number {
-  return monitorOn(c) ? (c.device.volumes['mic_monitor'] ?? 0) : 0;
+/** Mic-Monitor-Pegel (0..255) für einen Wave-Link-Pegel: Kurve, dann Trim (gleiche Formel wie die Bridge). */
+export function monitorVolume(curve: Curve, trimDb: number, level: number): number {
+  const y = evalCurve(curve, Math.min(1, Math.max(0, level)));
+  return Math.min(255, Math.max(0, Math.round(255 * y * Math.pow(10, trimDb / 20))));
 }
 
 /** Nächste freie Gruppen-ID (g1, g2, ...). */

@@ -161,6 +161,7 @@ fn registry() -> Value {
         { "type": "slot.mute.set", "label": "Slot stumm setzen", "params": [slot.clone(), { "name": "muted", "kind": "bool" }] },
         { "type": "slot.level.set", "label": "Slot-Pegel setzen", "params": [slot.clone(), { "name": "value", "kind": "number", "min": 0, "max": 1 }] },
         { "type": "slot.level.step", "label": "Slot-Pegel ändern", "params": [slot, { "name": "delta", "kind": "number", "min": -1, "max": 1 }] },
+        { "type": "monitoring.mode", "label": "Monitoring-Modus", "params": [{ "name": "mode", "kind": "choice", "options": ["direct", "wavelink", "toggle"] }] },
         { "type": "device.reapply", "label": "GoXLR-Konfiguration neu schreiben", "params": [] },
         { "type": "config.reload", "label": "Konfiguration neu einlesen", "params": [] }
     ])

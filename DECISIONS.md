@@ -115,3 +115,18 @@ Weboberfläche, Seite Gerät: Schalter + Regler + Hinweis zur Doppelung mit dem 
 ## D21 Git
 Git 2.55 per winget installiert (auf Wunsch). Das Repository beginnt mit dem Snapshot `final.zip` (Stand nach dem Nachtlauf), die Änderungen dieser Runde sind eigene Commits.
 `.gitignore`: target, node_modules, config.json (Token!), backups, logs, Snapshots. `web\dist` und das gepackte Plugin sind versioniert (werden zum Bauen bzw. Ausliefern gebraucht). Snapshots bleiben als Zusatz.
+
+## D22 Monitoring-Modus (Aufgabe 1)
+- **Kein Zugriff auf die Wave-Link-Mute-Taste als Nutzer-Signal im Modus direct:** Die Zelle Mic/Monitor-Mix muss in `direct` stumm sein (sonst hörst du dich doppelt),
+  also kann ihr Mute nicht zugleich dein Mute sein. Dein Mute lebt deshalb als `monitoring.user_mute` und wirkt auf das Direkt-Signal (Mic Monitor = 0).
+  Auslöser: Slot-Mute am GoXLR / Stream Deck / Web auf dem Mic-Slot, oder ein Klick auf Mute in Wave Link (die Zelle wird "entstummt", die Bridge erkennt das als Nutzer
+  und stellt sie sofort wieder stumm). Slot-LED und Status zeigen `user_mute`.
+- **Echo-Unterdrückung:** Nach jedem eigenen Stummsetzen gilt 1,2 s lang jedes "entstummt" als altes Echo (kein Nutzer); ist die Zelle danach noch entstummt, wird sie einmal
+  still wieder stummgesetzt. Grenze: Ein echter Mute-Klick in den ersten 1,2 s nach dem Umschalten wird ignoriert.
+- **Lautstärke:** `Mic Monitor = 255 * Kurve(Pegel) * 10^(trim_db/20)`. Der Wert 255 bei 0 dB Trim entspricht nicht notwendig der Lautstärke von Wave Link: Der Trim ist zum Angleichen da (Anleitung in der Oberfläche).
+  Gibt es keine Zelle im Monitor-Mix, gilt Pegel 1,0 und nichts wird stummgesetzt.
+- **Routing gehört dem Modus:** `device.routing.mic` bekommt `headphones` genau im Modus direct; die Matrix-Zelle Mic -> Kopfhörer ist in der Oberfläche gesperrt.
+- **Neustart/Reset:** Modus, `saved_muted` und `user_mute` stehen in config.json. Beim Start wird das Gerät sofort mit dem Modus geschrieben (`effective_device`), bei der ersten Wave-Link-Matrix wird die Zelle wieder stumm gesetzt. Nach einem GoXLR-Reset schreibt der Adapter den aktuellen Mic-Monitor-Pegel neu (er merkt sich den letzten Wert).
+- **Sauberes Beenden (Tray "Beenden"):** Direct wird rückgängig gemacht: Mic im Monitor-Mix auf `saved_muted` (nie stumm ohne Log), GoXLR-Route aus, Eintrag im Log; `mode = direct` bleibt gespeichert. Hartes Beenden (Prozess killen/Absturz) lässt Direct bis zum nächsten Start aktiv (getestet: wird wieder gesetzt).
+- **Namen statt Ids:** `mic_channel`/`monitor_mix` sind Wave-Link-Namen (ohne Groß-/Kleinschreibung); beim ersten Kontakt vorbelegt. Dein Mikrofon heißt in Wave Link inzwischen "Mic".
+- **Gefundener Fehler nebenbei:** Die Log-Kurve der Weboberfläche war das Gegenteil der Bridge (log1p statt Audio-Taper). Angeglichen und getestet.
