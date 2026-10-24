@@ -77,6 +77,11 @@ Bekannt: Der Stil `meter` färbt am Gerät nur die ganze Leiste, `gradient_meter
 5. **Console** genauso (kommt als „Sampler (… GoXLR)“ an).
 6. **Line Out**: „Kopie des Kopfhörers“, Pegel bei 0 beginnen und langsam erhöhen (Boxen/zweiter Kopfhörer angeschlossen). Optional „Direct Monitoring auch auf Line Out“ (nur im Modus Direct).
 7. Gegenprobe Prüfung: in `config.json` z. B. `"faders": ["line_in", ...]` eintragen und speichern → die Bridge ignoriert die Datei mit klarer Meldung im Log (Seite System) und behält die alte Konfiguration.
+### Farben, Ausschlag, Autostart (Runde 5)
+1. Neue Version läuft (ich starte sie neu, siehe Chat). Leiste mit Vorlage „Aussteuerung“: **unten Grün, oben Rot**, die Vorschau unter „Licht & Anzeige“ zeigt dasselbe.
+2. `http://127.0.0.1:47800/#/licht` → „Fader-LEDs: Standard“ (oder Gruppe/Slot): Abschnitt **Ausschlag der Pegelanzeige**: Empfindlichkeit (z. B. +6 dB für leise Quellen), Anzeigebereich (z. B. ab -48 dB), Abfallzeit (z. B. 300 ms), Spitzenhaltung (z. B. 500 ms). Die Live-Vorschau daneben folgt sofort; **Am Gerät testen** zeigt es 12 s am Fader, **Speichern** übernimmt es.
+3. Autostart: System → **Mit Windows starten** einschalten, PC neu starten bzw. ab- und wieder anmelden → Tray-Symbol erscheint, kein Konsolenfenster bleibt offen, `http://127.0.0.1:47800/` erreichbar. Wichtig: der Eintrag zeigt auf `targetelease\goxlr-bridge.exe`; für `cargo build --release` die Bridge vorher über das Tray beenden.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

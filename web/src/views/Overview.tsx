@@ -13,7 +13,7 @@ function FaderCard({ slot, sim }: { slot: SlotState; sim: boolean }) {
     <div class={`fader${slot.muted ? ' muted' : ''}${empty ? ' empty' : ''}`} style={{ '--swatch': slot.color ?? undefined } as never}>
       <div class="fader-name" title={slot.name ?? ''}>{empty ? `Slot ${slot.index + 1} (leer)` : slot.name ?? `Slot ${slot.index + 1}`}</div>
       <div class="fader-body">
-        {slot.led && <FaderLedBar state={slot.led} value={previewValue(slot.led.style, slot.fader, slot.meter, sim)} label={`LED-Leiste Fader ${slot.index + 1}`} />}
+        {slot.led && <FaderLedBar state={slot.led} value={previewValue(slot.led.style, slot.fader, slot.meter, sim, slot.sim_fill)} label={`LED-Leiste Fader ${slot.index + 1}`} />}
         <div class="fader-track" role="meter" aria-label={`Fader ${slot.index + 1}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
           <div class="fader-fill" style={{ height: `${pct}%` }} />
         </div>

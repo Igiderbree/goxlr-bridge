@@ -5,7 +5,7 @@
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
 use crate::faderled::{self, FaderLedView};
-use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
+use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, MeterTune, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
 use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -311,6 +311,9 @@ pub struct SlotSnapshot {
     pub led: FaderLedView,
     /// Wave Link meter (0..1 = -60..0 dBFS) of the target, when the bridge subscribes it.
     pub meter: Option<f32>,
+    /// Level display: bar fill (0..1, after gain, range and ballistics) the replacement signal
+    /// currently stands for; `None` when this fader has no tone.
+    pub sim_fill: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -394,6 +397,8 @@ pub struct Engine {
     ls_keys: [Option<MeterKey>; SLOTS],
     ls_switch: [Option<Instant>; SLOTS],
     ls_sent: Option<[f32; SLOTS]>,
+    ls_env: [MeterEnv; SLOTS],
+    ls_last_emit: Option<Instant>,
 }
 
 /// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
@@ -414,15 +419,63 @@ pub const LEVELSIM_SWITCH_GAP: Duration = Duration::from_millis(150);
 /// Replacement-signal amplitude at 0 dBFS in Wave Link (about -14 dBFS, tested on the device).
 pub const LEVELSIM_MAX_AMPLITUDE: f32 = 0.2;
 
-/// Tone amplitude for a Wave Link meter value (0..1 = -60..0 dBFS): the same dB, shifted so that
-/// Wave Link full scale lands on `LEVELSIM_MAX_AMPLITUDE`; silence stays silence.
-pub fn levelsim_amplitude(meter: f32) -> f32 {
+/// Bar fill (0..1) for a Wave Link meter value (0..1 = -60..0 dBFS): gain first, then the
+/// displayed range from `floor_db` (empty) to 0 dB (full). Above 0 dB it stays full: the gain
+/// can never push the replacement signal past its ceiling.
+pub fn levelsim_fill(meter: f32, tune: &MeterTune) -> f32 {
     let m = meter.clamp(0.0, 1.0);
     if m <= 0.0 {
         return 0.0;
     }
-    let db = 60.0 * m - 60.0;
-    LEVELSIM_MAX_AMPLITUDE * 10f32.powf(db / 20.0)
+    let db = 60.0 * m - 60.0 + tune.gain_db.clamp(-20.0, 20.0);
+    let floor = tune.floor_db.clamp(-72.0, -12.0);
+    ((db - floor) / -floor).clamp(0.0, 1.0)
+}
+
+/// Tone amplitude for a bar fill: full = `LEVELSIM_MAX_AMPLITUDE`, each step down 60 dB / bar
+/// (the range the device was tested with); empty = silence.
+pub fn levelsim_amplitude_for_fill(fill: f32) -> f32 {
+    if fill <= 0.0 {
+        return 0.0;
+    }
+    LEVELSIM_MAX_AMPLITUDE * 10f32.powf((fill.min(1.0) - 1.0) * 3.0)
+}
+
+/// Tone amplitude for a Wave Link meter value with the default tuning.
+#[cfg(test)]
+pub fn levelsim_amplitude(meter: f32) -> f32 {
+    levelsim_amplitude_for_fill(levelsim_fill(meter, &MeterTune::default()))
+}
+
+/// Ballistics of one bar: immediate rise, optional peak hold, then a linear fall over `release_ms`.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct MeterEnv {
+    pub fill: f32,
+    peak_at: Option<Instant>,
+    last: Option<Instant>,
+}
+
+impl MeterEnv {
+    pub fn step(&mut self, target: f32, now: Instant, tune: &MeterTune) -> f32 {
+        let hold = Duration::from_millis(tune.hold_ms as u64);
+        // the fall starts when the hold of the last peak is over, not before
+        let since = match (self.last, self.peak_at) {
+            (Some(l), Some(p)) if tune.hold_ms > 0 => Some(l.max(p + hold)),
+            (l, _) => l,
+        };
+        let dt = since.map(|s| now.saturating_duration_since(s).as_secs_f32()).unwrap_or(0.0);
+        self.last = Some(now);
+        if target >= self.fill {
+            self.fill = target;
+            self.peak_at = Some(now);
+            return self.fill;
+        }
+        let held = tune.hold_ms > 0 && self.peak_at.is_some_and(|p| now.saturating_duration_since(p) < hold);
+        if !held {
+            self.fill = if tune.release_ms == 0 { target } else { (self.fill - dt * 1000.0 / tune.release_ms as f32).max(target) };
+        }
+        self.fill
+    }
 }
 const LED_TEST_SECS: u64 = 12;
 
@@ -471,6 +524,8 @@ impl Engine {
             ls_keys: Default::default(),
             ls_switch: [None; SLOTS],
             ls_sent: None,
+            ls_env: [MeterEnv::default(); SLOTS],
+            ls_last_emit: None,
         }
     }
 
@@ -1222,15 +1277,23 @@ impl Engine {
             if key != self.ls_keys[s] {
                 self.ls_keys[s] = key.clone();
                 self.ls_switch[s] = Some(self.clock);
+                self.ls_env[s] = MeterEnv::default(); // a new source starts empty, no held peak of the old one
             }
-            let Some(key) = key else { continue };
-            if self.ls_switch[s].is_some_and(|t| self.clock.duration_since(t) < LEVELSIM_SWITCH_GAP) {
-                continue; // fresh source: no old level, start from silence
-            }
-            if self.target(s).is_some_and(|t| self.slot_muted(&t)) {
-                continue;
-            }
-            *amp = levelsim_amplitude(self.meters.get(&key).copied().unwrap_or(0.0));
+            let tune = self.led_for(s).meter;
+            let target = match &key {
+                None => 0.0,
+                // fresh source: no old level, start from silence
+                Some(_) if self.ls_switch[s].is_some_and(|t| self.clock.duration_since(t) < LEVELSIM_SWITCH_GAP) => 0.0,
+                Some(_) if self.target(s).is_some_and(|t| self.slot_muted(&t)) => 0.0,
+                Some(k) => levelsim_fill(self.meters.get(k).copied().unwrap_or(0.0), &tune),
+            };
+            let fill = if key.is_none() {
+                self.ls_env[s] = MeterEnv::default();
+                0.0
+            } else {
+                self.ls_env[s].step(target, self.clock, &tune)
+            };
+            *amp = levelsim_amplitude_for_fill(fill);
         }
         out
     }
@@ -1244,11 +1307,17 @@ impl Engine {
             return;
         }
         let amps = self.ls_amplitudes();
-        let changed = match &self.ls_sent {
-            None => true,
-            Some(old) => old.iter().zip(&amps).any(|(a, b)| (a - b).abs() > 0.0005 || ((*a == 0.0) != (*b == 0.0))),
+        let (changed, rises) = match &self.ls_sent {
+            None => (true, true),
+            Some(old) => (
+                old.iter().zip(&amps).any(|(a, b)| (a - b).abs() > 0.0005 || ((*a == 0.0) != (*b == 0.0))),
+                old.iter().zip(&amps).any(|(a, b)| b > a),
+            ),
         };
-        if changed {
+        // a rise goes out at once; a falling bar (release) is sent at most every 25 ms
+        let due = rises || self.ls_last_emit.is_none_or(|t| self.clock.duration_since(t) >= Duration::from_millis(25));
+        if changed && due {
+            self.ls_last_emit = Some(self.clock);
             self.ls_sent = Some(amps);
             fx.push(Effect::LevelSim(Some(amps)));
         }
@@ -1428,6 +1497,7 @@ impl Engine {
                     touched: self.touched(i, now),
                     led: views[i].led.clone(),
                     meter: t.as_ref().and_then(|t| self.meters.get(&meter_key(t)).copied()),
+                    sim_fill: self.ls_follows(i).then_some(self.ls_env[i].fill),
                     target: t,
                 }
             })
@@ -2070,6 +2140,61 @@ mod tests {
         assert!((levelsim_amplitude(2.0) - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6, "never above the maximum");
         // -30 dBFS in Wave Link = 30 dB below the maximum
         assert!((levelsim_amplitude(0.5) - LEVELSIM_MAX_AMPLITUDE * 10f32.powf(-1.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn sensitivity_and_range_shape_the_fill_and_never_pass_the_ceiling() {
+        let d = MeterTune::default();
+        assert!((levelsim_fill(0.5, &d) - 0.5).abs() < 1e-6, "default: Wave Link scale 1:1");
+        // +12 dB: a quiet source (-36 dBFS = 0.4) swings further
+        let hot = MeterTune { gain_db: 12.0, ..d.clone() };
+        assert!((levelsim_fill(0.4, &hot) - 0.6).abs() < 1e-5);
+        // range from -36 dB: -48 dBFS is an empty bar, -18 dBFS half full
+        let narrow = MeterTune { floor_db: -36.0, ..d.clone() };
+        assert_eq!(levelsim_fill(0.2, &narrow), 0.0);
+        assert!((levelsim_fill(0.7, &narrow) - 0.5).abs() < 1e-5);
+        // gain cannot push past full: the amplitude stays at the tested maximum
+        let max = MeterTune { gain_db: 20.0, ..d.clone() };
+        assert_eq!(levelsim_fill(1.0, &max), 1.0);
+        assert!((levelsim_amplitude_for_fill(levelsim_fill(1.0, &max)) - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6);
+        assert!(LEVELSIM_MAX_AMPLITUDE < crate::audio_out::MAX_AMPLITUDE, "below the -12 dBFS hard cap");
+        assert_eq!(levelsim_fill(0.0, &max), 0.0, "silence stays silence, whatever the gain");
+        // out-of-range values from a hand-edited file are clamped, not trusted
+        let wild = MeterTune { gain_db: 99.0, floor_db: 0.0, ..d };
+        assert!(levelsim_fill(0.5, &wild) <= 1.0);
+    }
+
+    #[test]
+    fn the_bar_rises_at_once_holds_peaks_and_falls_with_the_release_time() {
+        let t0 = Instant::now();
+        let tune = MeterTune { release_ms: 1000, hold_ms: 200, ..MeterTune::default() };
+        let mut e = MeterEnv::default();
+        assert_eq!(e.step(0.8, t0, &tune), 0.8, "attack is immediate");
+        assert_eq!(e.step(0.1, t0 + ms(100), &tune), 0.8, "held");
+        let f = e.step(0.1, t0 + ms(300), &tune);
+        assert!((f - 0.7).abs() < 0.01, "after the hold it falls 1 bar per 1000 ms, got {f}");
+        let f = e.step(0.1, t0 + ms(2000), &tune);
+        assert!((f - 0.1).abs() < 1e-6, "never below the current level");
+        // without release and hold it simply follows
+        let mut e = MeterEnv::default();
+        let none = MeterTune::default();
+        e.step(0.9, t0, &none);
+        assert_eq!(e.step(0.2, t0 + ms(10), &none), 0.2);
+    }
+
+    #[test]
+    fn a_falling_bar_is_sent_at_most_every_25_ms_a_rise_at_once() {
+        let (mut e, t0) = levelsim_engine();
+        with_cfg(&mut e, t0 + ms(20), |c| c.display.fader_led.meter.release_ms = 2000);
+        e.audio_event(AudioEvent::Meter(vec![(key("c1", "m1"), 1.0)]), t0 + ms(400));
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c1", "m1"), 0.0)]), t0 + ms(405));
+        assert!(amps(&fx).is_none(), "falling, 5 ms after the last send");
+        let fx = e.tick(t0 + ms(430));
+        let a = amps(&fx).unwrap().unwrap()[0];
+        assert!(a > 0.0 && a < LEVELSIM_MAX_AMPLITUDE, "release: still falling, got {a}");
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c1", "m1"), 1.0)]), t0 + ms(432));
+        assert!((amps(&fx).unwrap().unwrap()[0] - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6, "a rise is not delayed");
+        assert!(e.snapshot(t0 + ms(432)).slots[0].sim_fill == Some(1.0));
     }
 
     #[test]

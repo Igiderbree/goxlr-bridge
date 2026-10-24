@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'preact/hooks';
-import { api, errorLines, type ColourStop, type FaderLed, type FaderStyle, type LedMode, type LedSource } from '../api';
+import { api, errorLines, type ColourStop, type FaderLed, type FaderStyle, type LedMode, type LedSource, type MeterTune } from '../api';
 import {
+  DEFAULT_METER, meterFill, meterOf,
   BUILTIN_TEMPLATES, MAX_STOPS, addTemplate, applyTemplate, cloneLed, ledColours, lerpColour, removeTemplate, renameTemplate,
   sameLed, styleIsMeter, validateLed,
 } from '../ledlogic';
@@ -157,7 +158,7 @@ function Templates(props: { led: FaderLed; set: (l: FaderLed) => void }) {
             )}
           </select>
         </label>
-        <button type="button" style={{ alignSelf: 'flex-end' }} disabled={!chosen} onClick={() => chosen && props.set(applyTemplate(chosen))}>Anwenden</button>
+        <button type="button" style={{ alignSelf: 'flex-end' }} disabled={!chosen} onClick={() => chosen && props.set(applyTemplate(chosen, props.led))}>Anwenden</button>
       </div>
       <p class="hint">Anwenden kopiert die Werte; spätere Änderungen an der Vorlage ändern die Einstellung nicht. {active ? `Entspricht gerade: ${active.name}.` : 'Entspricht keiner Vorlage.'}</p>
       <div class="row">
@@ -346,6 +347,8 @@ export function LedEditor(props: {
           {led.mode === 'relative' && led.source === 'level' ? ' Quelle Wave-Link-Pegel: Der echte Pegel wirkt als Farbe, die Balkenlänge bleibt die Faderposition.' : ''}
         </p>
 
+        {styleIsMeter(led.style) && <MeterTuneEditor led={led} set={props.onChange} slot={props.testSlot} grp={grp} />}
+
         <h3 style={{ marginTop: '12px' }}>Stützpunkte</h3>
         <StopsEditor led={led} set={props.onChange} />
         <ErrorList lines={errors} title="Eingabe ungültig" />
@@ -359,3 +362,53 @@ export function LedEditor(props: {
     </div>
   );
 }
+
+const FLOORS = [-72, -60, -48, -36, -24];
+
+/** Ausschlag der Pegelanzeige: Empfindlichkeit, Anzeigebereich, Ansprechverhalten, mit Live-Vorschau. */
+function MeterTuneEditor(props: { led: FaderLed; set: (l: FaderLed) => void; slot: number; grp: string }) {
+  const s = useStore();
+  const tune = meterOf(props.led);
+  const put = (p: Partial<MeterTune>) => props.set({ ...props.led, meter: { ...tune, ...p } });
+  const num = (e: Event) => Number((e.target as HTMLInputElement).value);
+  const sl = s.snapshot?.slots[props.slot];
+  const sim = s.snapshot?.levelsim;
+  const pos = sl ? Math.min(1, Math.max(0, sl.fader / 255)) : 1;
+  const fill = meterFill(sl?.meter, tune) * pos;
+  const changed = JSON.stringify(tune) !== JSON.stringify(DEFAULT_METER);
+  return (
+    <div class="meter-tune" style={{ marginTop: '12px' }}>
+      <h3>Ausschlag der Pegelanzeige</h3>
+      <p class="hint">Gilt für die „Pegelanzeige über Ersatzsignal“. Die Sicherheitsgrenze des Ersatzsignals (-12 dBFS) bleibt; die Verstärkung wird davor begrenzt.</p>
+      <div class="led-preview">
+        <FaderLedBar led={props.led} value={fill} height={160} label={`Live-Vorschau Fader ${props.slot + 1}`} />
+        <div class="led-preview-side">
+          <label class="field">
+            <span class="field-label">Empfindlichkeit: {tune.gain_db > 0 ? '+' : ''}{tune.gain_db} dB</span>
+            <input type="range" min="-20" max="20" step="1" value={tune.gain_db} aria-label="Empfindlichkeit in dB" onInput={(e) => put({ gain_db: num(e) })} />
+          </label>
+          <label class="field">
+            <span class="field-label">Anzeigebereich ab</span>
+            <select value={String(tune.floor_db)} onChange={(e) => put({ floor_db: Number((e.target as HTMLSelectElement).value) })}>
+              {(FLOORS.includes(tune.floor_db) ? FLOORS : [...FLOORS, tune.floor_db].sort((a, b) => a - b)).map((f) => <option key={f} value={String(f)}>{f} dB</option>)}
+            </select>
+          </label>
+          <label class="field">
+            <span class="field-label">Abfallzeit: {tune.release_ms === 0 ? 'sofort' : `${tune.release_ms} ms`}</span>
+            <input type="range" min="0" max="2000" step="50" value={tune.release_ms} aria-label="Abfallzeit in ms" onInput={(e) => put({ release_ms: num(e) })} />
+          </label>
+          <label class="field">
+            <span class="field-label">Spitzenhaltung: {tune.hold_ms === 0 ? 'aus' : `${tune.hold_ms} ms`}</span>
+            <input type="range" min="0" max="2000" step="50" value={tune.hold_ms} aria-label="Spitzenhaltung in ms" onInput={(e) => put({ hold_ms: num(e) })} />
+          </label>
+          {changed && <button type="button" onClick={() => props.set({ ...props.led, meter: { ...DEFAULT_METER } })}>Auf Standard zurück</button>}
+          <p class="hint">
+            Empfindlichkeit: leise Quellen schlagen weiter aus. Anzeigebereich: alles unter der Grenze bleibt dunkel, damit die Leiste nicht schon bei Leisem halb voll ist. Anstieg immer sofort; Abfallzeit und Spitzenhaltung beruhigen die Anzeige.
+            {' '}Vorschau: Wave-Link-Pegel von Fader {props.slot + 1} mit diesen Werten ({sim?.playing ? 'live' : 'Pegelanzeige über Ersatzsignal ist aus, nur Näherung'}; ohne Abfallzeit/Spitzenhaltung). Am Gerät mit „Am Gerät testen“ unten.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+

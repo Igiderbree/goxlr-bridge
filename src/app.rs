@@ -323,6 +323,7 @@ impl Core {
 
 /// `run`: owns the device, serves API and web UI, shows the tray icon (blocks until quit).
 pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
+    detach_own_console();
     let dir = crate::config::data_dir(explicit_cfg)?;
     let (store, cfg) = ConfigStore::open(&dir)?;
     // after a watchdog restart the old process may still hold the lock for a moment
@@ -451,6 +452,24 @@ pub fn serve_only(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let _keep = _rx;
     api::serve(shared, cfg.api.port)
 }
+/// Started on its own (autostart, Explorer, a launcher): Windows opened a console window just
+/// for this process. The bridge lives in the tray, so that window goes away again. Started from a
+/// terminal, the console is shared with the shell and stays (log lines remain visible there).
+fn detach_own_console() {
+    use windows_sys::Win32::System::Console::{FreeConsole, GetConsoleProcessList, SetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    let mut ids = [0u32; 2];
+    let n = unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) };
+    if n == 1 {
+        unsafe {
+            FreeConsole();
+            // no console any more: output is dropped instead of failing (the log file keeps everything)
+            for h in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                SetStdHandle(h, std::ptr::null_mut());
+            }
+        }
+    }
+}
+
 /// Runs `f` once, or up to 15 times (1 s apart) when `retry` is set.
 fn retry_if<T>(retry: bool, mut f: impl FnMut() -> Result<T>) -> Result<T> {
     let attempts = if retry { 15 } else { 1 };

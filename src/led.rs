@@ -68,10 +68,11 @@ pub fn build(slots: &[SlotView], leds: &[LedView], brightness: u8) -> Result<[u8
     for (i, s) in slots.iter().enumerate().take(4) {
         let c = scale(parse_colour(s.color.as_deref().unwrap_or("#2EBD59"))?, brightness);
         put(&mut map, SCRIBBLE_STARTS[i], c);
-        // like the reference, only the first two entries of a fader's block are written
-        // (colour one = bottom, colour two = top); the other twelve are left at zero
-        put(&mut map, FADE_METER_STARTS[i], scale(parse_colour(&s.led.colour_one)?, brightness));
-        put(&mut map, FADE_METER_STARTS[i] + 1, scale(parse_colour(&s.led.colour_two)?, brightness));
+        // like the reference, only the first two entries of a fader's block are written; the other
+        // twelve stay at zero. Observed on the device (fw 1.4.3): entry +0 is the TOP of the bar,
+        // +1 the bottom. `colour_one` means bottom everywhere in the bridge, so it goes to +1.
+        put(&mut map, FADE_METER_STARTS[i], scale(parse_colour(&s.led.colour_two)?, brightness));
+        put(&mut map, FADE_METER_STARTS[i] + 1, scale(parse_colour(&s.led.colour_one)?, brightness));
     }
     for (name, start) in BUTTON_STARTS.iter() {
         let Some(led) = leds.iter().find(|l| l.button == *name) else { continue };
@@ -252,6 +253,17 @@ mod tests {
         assert_eq!(&m[34 * 4..34 * 4 + 4], &[0, 0, 255, 0], "slot 0 is red (blue, green, red, 0)");
         assert_eq!(&m[..34 * 4], &base[..34 * 4], "everything before is untouched");
         assert_eq!(&m[48 * 4..], &base[48 * 4..], "the next fader's block is untouched");
+    }
+
+    #[test]
+    fn colour_one_is_written_to_the_bottom_entry_of_the_bar() {
+        let mut v = view(0, "#123456");
+        v.led.colour_one = "#00FF00".into(); // bottom
+        v.led.colour_two = "#FF0000".into(); // top
+        let m = build(&[v, view(1, "#000000"), view(2, "#000000"), view(3, "#000000")], &[], 100).unwrap();
+        let at = |e: usize| &m[e * 4..e * 4 + 4];
+        assert_eq!(at(FADE_METER_STARTS[0]), &[0, 0, 255, 0], "entry +0 = top of the bar = red (BGR0)");
+        assert_eq!(at(FADE_METER_STARTS[0] + 1), &[0, 255, 0, 0], "entry +1 = bottom = green");
     }
 
     #[test]

@@ -154,6 +154,43 @@ pub struct FaderLed {
     pub source: LedSource,
     /// Empty = one colour (slot/group colour). Otherwise 2..=8 stops, `pos` strictly ascending in 0..1.
     pub stops: Vec<ColourStop>,
+    /// How far the bar swings with the level display (meter styles, `display.level_sim`).
+    pub meter: MeterTune,
+}
+
+/// Swing of the level display: sensitivity, displayed range and ballistics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MeterTune {
+    /// Gain on the Wave Link level before it drives the bar (-20..=20 dB); the replacement
+    /// signal's safety ceiling stays, the gain is limited before it.
+    pub gain_db: f32,
+    /// Lower end of the displayed range (-72..=-12 dB): quieter is an empty bar.
+    pub floor_db: f32,
+    /// Fall time over the whole bar (0 = follow at once, up to 5000 ms); the rise is always immediate.
+    pub release_ms: u32,
+    /// Peak hold before the fall begins (0 = off, up to 5000 ms).
+    pub hold_ms: u32,
+}
+
+impl Default for MeterTune {
+    fn default() -> Self {
+        MeterTune { gain_db: 0.0, floor_db: -60.0, release_ms: 0, hold_ms: 0 }
+    }
+}
+
+impl MeterTune {
+    pub fn validate(&self, ctx: &str, errors: &mut Vec<String>) {
+        if !(-20.0..=20.0).contains(&self.gain_db) {
+            errors.push(format!("{ctx}.meter.gain_db: -20 bis +20 dB"));
+        }
+        if !(-72.0..=-12.0).contains(&self.floor_db) {
+            errors.push(format!("{ctx}.meter.floor_db: -72 bis -12 dB"));
+        }
+        if self.release_ms > 5000 || self.hold_ms > 5000 {
+            errors.push(format!("{ctx}.meter: release_ms und hold_ms höchstens 5000"));
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -165,6 +202,7 @@ pub struct LedTemplate {
 
 impl FaderLed {
     pub fn validate(&self, ctx: &str, errors: &mut Vec<String>) {
+        self.meter.validate(ctx, errors);
         if self.stops.is_empty() {
             return;
         }

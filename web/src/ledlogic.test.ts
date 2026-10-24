@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FaderLed, LedTemplate } from './api';
 import {
   BUILTIN_TEMPLATES, addTemplate, applyTemplate, colourAt, defaultLed, ledColours, ledOrigin, quantise, removeTemplate,
-  previewValue, renameTemplate, resolveLed, segments, validateLed, validateStops,
+  DEFAULT_METER, meterFill, previewValue, renameTemplate, validateMeter, resolveLed, segments, validateLed, validateStops,
 } from './ledlogic';
 
 const GYR = [{ pos: 0, color: '#00FF00' }, { pos: 0.5, color: '#FFFF00' }, { pos: 1, color: '#FF0000' }];
@@ -139,3 +139,32 @@ describe('Pegelanzeige über Ersatzsignal', () => {
     expect(ledColours(solid.led, '#123456', 0.7)).toEqual({ one: '#123456', two: '#123456' });
   });
 });
+
+describe('Ausschlag der Pegelanzeige', () => {
+  it('gleiche Formel wie die Bridge: Empfindlichkeit, Anzeigebereich, nie über voll', () => {
+    expect(meterFill(0.5, DEFAULT_METER)).toBeCloseTo(0.5);
+    expect(meterFill(0.4, { ...DEFAULT_METER, gain_db: 12 })).toBeCloseTo(0.6);
+    expect(meterFill(0.2, { ...DEFAULT_METER, floor_db: -36 })).toBe(0);
+    expect(meterFill(0.7, { ...DEFAULT_METER, floor_db: -36 })).toBeCloseTo(0.5);
+    expect(meterFill(1, { ...DEFAULT_METER, gain_db: 20 })).toBe(1);
+    expect(meterFill(0, { ...DEFAULT_METER, gain_db: 20 })).toBe(0);
+  });
+  it('prüft die Grenzen', () => {
+    expect(validateMeter(DEFAULT_METER)).toEqual([]);
+    expect(validateMeter({ ...DEFAULT_METER, gain_db: 21 }).length).toBe(1);
+    expect(validateMeter({ ...DEFAULT_METER, floor_db: -6 }).length).toBe(1);
+    expect(validateMeter({ ...DEFAULT_METER, release_ms: 6000 }).length).toBe(1);
+  });
+  it('eine Vorlage behält den eingestellten Ausschlag', () => {
+    const cur: FaderLed = { ...defaultLed(), meter: { gain_db: 6, floor_db: -48, release_ms: 300, hold_ms: 0 } };
+    const tpl = BUILTIN_TEMPLATES.find((t) => t.id === 'builtin-meter-gr')!;
+    expect(applyTemplate(tpl, cur).meter).toEqual(cur.meter);
+    expect(applyTemplate(tpl, cur).style).toBe('gradient_meter');
+    expect(applyTemplate(tpl).meter).toBeUndefined();
+  });
+  it('Vorschau nutzt die Füllung der Bridge, wenn vorhanden', () => {
+    expect(previewValue('gradient_meter', 255, 0.9, true, 0.4)).toBeCloseTo(0.4);
+    expect(previewValue('gradient_meter', 255, 0.9, true, null)).toBeCloseTo(0.9);
+  });
+});
+

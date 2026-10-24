@@ -193,3 +193,10 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - **Pegelsprünge**: Einschalten oder Erhöhen um mehr als 24 Schritte muss beim Speichern bestätigt werden (wie Kopfhörer/Gain).
 - **Schema 2** mit Migration; die bisherige Konfiguration des Nutzers ergibt keine Änderung am Gerät (Line In/Console aus, Line Out aus).
 - Weitere Ausgänge mit eigenen Mixen laufen über andere Geräte am PC direkt in Wave Link; der GoXLR bekommt keinen zusätzlichen Wave-Link-Mix (Entscheidung des Nutzers).
+
+
+## D30 Farbreihenfolge, Ausschlag der Pegelanzeige, Autostart ohne Fenster (Runde 5)
+
+- **Farben**: Am Gerät liegt der erste Farbplatz eines Faders oben (Beobachtung des Nutzers: Grün oben, Rot unten bei „unten Grün“). Korrigiert an genau einer Stelle, beim Schreiben der Farbtabelle (`led.rs`): `colour_one` (unten) geht auf Platz +1, `colour_two` (oben) auf +0. Konfiguration, Snapshot und Vorschau behalten die Bedeutung unten/oben, deshalb entspricht die Vorschau dem Gerät ohne weitere Änderung; `fader_led_swap` bleibt für Sonderfälle.
+- **Ausschlag** als Teil der LED-Einstellung (`FaderLed.meter`), damit die bestehende Vererbung Standard → Gruppe → Slot und „Am Gerät testen“ ohne Sonderweg gelten. Empfindlichkeit wirkt vor der Begrenzung: die Füllung wird bei 1 abgeschnitten, die Amplitude ist damit nie größer als bei voller Leiste. Ansprechverhalten (Release, Spitzenhaltung) rechnet die Engine selbst; fallende Werte gehen höchstens alle 25 ms an den Hilfsprozess. Vorlagen behalten beim Anwenden den eingestellten Ausschlag.
+- **Autostart**: Der Eintrag unter HKCU\…\Run startet `"<exe>" run`. Weil das Programm ein Konsolenprogramm ist (die CLI-Befehle schreiben auf die Konsole), hätte Windows dabei ein Fenster geöffnet. `run` gibt jetzt eine eigene, nur für sich geöffnete Konsole sofort frei (kurzes Aufblitzen möglich); aus einem Terminal gestartet bleibt sie. Der Autostart bleibt aus, bis der Nutzer ihn in der Oberfläche einschaltet.

@@ -1,5 +1,5 @@
 // Reine Logik fuer die Fader-LEDs (API.md, Abschnitt "Fader-LEDs"). Keine UI.
-import type { ColourStop, Config, FaderLed, FaderStyle, Group, LedState, LedTemplate, Slot } from './api';
+import type { ColourStop, Config, FaderLed, FaderStyle, Group, LedState, LedTemplate, Slot, MeterTune } from './api';
 
 export const MAX_STOPS = 8;
 export const MIN_STOPS = 2;
@@ -69,14 +69,36 @@ export function validateLed(led: FaderLed): string[] {
   if (!['two_colour', 'gradient', 'meter', 'gradient_meter'].includes(led.style)) e.push('Unbekannter Anzeigestil');
   if (!['static', 'relative'].includes(led.mode)) e.push('Unbekannter Modus');
   if (!['position', 'level'].includes(led.source)) e.push('Unbekannte Quelle');
+  e.push(...validateMeter(led.meter));
   return e;
+}
+
+export const DEFAULT_METER: MeterTune = { gain_db: 0, floor_db: -60, release_ms: 0, hold_ms: 0 };
+export const meterOf = (led: FaderLed): MeterTune => ({ ...DEFAULT_METER, ...(led.meter ?? {}) });
+
+export function validateMeter(m: MeterTune | undefined): string[] {
+  if (!m) return [];
+  const e: string[] = [];
+  if (!(m.gain_db >= -20 && m.gain_db <= 20)) e.push('Empfindlichkeit: -20 bis +20 dB');
+  if (!(m.floor_db >= -72 && m.floor_db <= -12)) e.push('Anzeigebereich: untere Grenze -72 bis -12 dB');
+  if (!(m.release_ms >= 0 && m.release_ms <= 5000) || !(m.hold_ms >= 0 && m.hold_ms <= 5000)) e.push('Abfall und Spitzenhaltung: 0 bis 5000 ms');
+  return e;
+}
+
+/** Füllung der Leiste (0..1) für einen Wave-Link-Pegel, gleiche Formel wie die Bridge (ohne Ansprechverhalten). */
+export function meterFill(meter: number | null | undefined, tune: MeterTune): number {
+  const m = Math.min(1, Math.max(0, meter ?? 0));
+  if (m <= 0) return 0;
+  const db = 60 * m - 60 + Math.min(20, Math.max(-20, tune.gain_db));
+  const floor = Math.min(-12, Math.max(-72, tune.floor_db));
+  return Math.min(1, Math.max(0, (db - floor) / -floor));
 }
 
 export function defaultLed(): FaderLed {
   return { style: 'gradient', mode: 'static', source: 'position', stops: [] };
 }
 
-export const cloneLed = (l: FaderLed): FaderLed => ({ ...l, stops: l.stops.map((s) => ({ ...s })) });
+export const cloneLed = (l: FaderLed): FaderLed => ({ ...l, stops: l.stops.map((s) => ({ ...s })), ...(l.meter ? { meter: { ...l.meter } } : {}) });
 
 /** Vererbung: Slot vor Gruppe vor Standard. */
 export function resolveLed(display: FaderLed | undefined, group?: Pick<Group, 'fader_led'> | null, slot?: Pick<Slot, 'fader_led'> | null): FaderLed {
@@ -109,10 +131,11 @@ export const styleIsMeter = (s: FaderStyle) => s === 'meter' || s === 'gradient_
  * Balkenlänge der Vorschau: bei Pegel-Stilen und laufender Pegelanzeige über Ersatzsignal der
  * Wave-Link-Pegel nach dem Fader (der GoXLR misst nach dem Fader; Näherung), sonst die Faderposition.
  */
-export function previewValue(style: FaderStyle, fader: number, meter: number | null | undefined, simPlaying: boolean): number {
+export function previewValue(style: FaderStyle, fader: number, meter: number | null | undefined, simPlaying: boolean, simFill?: number | null): number {
   const pos = Math.min(1, Math.max(0, fader / 255));
   if (!styleIsMeter(style) || !simPlaying) return pos;
-  return Math.min(1, Math.max(0, (meter ?? 0) * pos));
+  const fill = simFill ?? meter ?? 0;
+  return Math.min(1, Math.max(0, fill * pos));
 }
 
 export interface Segment {
@@ -158,7 +181,11 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
 ];
 
 /** Vorlage anwenden = Werte kopieren. */
-export const applyTemplate = (t: { led: FaderLed }): FaderLed => cloneLed(t.led);
+/** Vorlage anwenden; ein eingestellter Ausschlag (Empfindlichkeit usw.) bleibt erhalten. */
+export const applyTemplate = (t: { led: FaderLed }, current?: FaderLed | null): FaderLed => {
+  const l = cloneLed(t.led);
+  return current?.meter ? { ...l, meter: { ...current.meter } } : l;
+};
 
 export function nextTemplateId(list: LedTemplate[]): string {
   const used = new Set(list.map((t) => t.id));

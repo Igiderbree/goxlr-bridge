@@ -28,6 +28,19 @@ export interface FaderLed {
   source: LedSource;
   /** Leer = einfarbig in Slot-/Gruppenfarbe. */
   stops: ColourStop[];
+  /** Ausschlag der Pegelanzeige (fehlt = Standard). */
+  meter?: MeterTune;
+}
+/** Empfindlichkeit, Anzeigebereich und Ansprechverhalten der Pegelanzeige. */
+export interface MeterTune {
+  /** -20..+20 dB */
+  gain_db: number;
+  /** untere Grenze des Anzeigebereichs, -72..-12 dB */
+  floor_db: number;
+  /** Abfallzeit über die ganze Leiste in ms (0 = sofort) */
+  release_ms: number;
+  /** Spitzenhaltung in ms (0 = aus) */
+  hold_ms: number;
 }
 export interface LedTemplate {
   id: string;
@@ -122,6 +135,8 @@ export interface SlotState {
   led?: LedState;
   /** Wave-Link-Pegel des Ziels (0..1 = -60..0 dBFS), solange die Bridge ihn abonniert. */
   meter?: number | null;
+  /** Pegelanzeige: Füllung (0..1) nach Empfindlichkeit, Bereich und Ansprechverhalten; null = kein Ton. */
+  sim_fill?: number | null;
 }
 
 /** Line In, Console, Line Out (feste Belegung). */

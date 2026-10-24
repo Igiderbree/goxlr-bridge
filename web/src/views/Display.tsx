@@ -67,9 +67,9 @@ export function DisplayView() {
         <LedEditor idPrefix="std" led={cfg.display.fader_led ?? defaultLed()} onChange={(l) => edit((c) => { c.display.fader_led = l; })} testSlot={0} />
         <label class="check field" style={{ display: 'flex', flexDirection: 'row', marginTop: '16px' }}>
           <input type="checkbox" checked={!!cfg.display.fader_led_swap} onChange={(e) => edit((c) => { c.display.fader_led_swap = (e.target as HTMLInputElement).checked; })} />
-          <span>Farben unten/oben vertauschen <span class="muted">(falls die Leiste am Gerät andersherum aussieht)</span></span>
+          <span>Farben unten/oben vertauschen <span class="muted">(nur für Sonderfälle)</span></span>
         </label>
-        <p class="hint">Die Hardware kennt Farbe 1 und Farbe 2; dass Farbe 1 unten liegt, ist eine Annahme. Sieht der Verlauf am Gerät umgekehrt aus, hier umschalten.</p>
+        <p class="hint">„Farbe unten“ liegt am Gerät unten (an Firmware 1.4.3 geprüft), die Vorschau zeigt dasselbe. Den Schalter nur verwenden, wenn ein Gerät es ausnahmsweise andersherum zeigt.</p>
       </section>
       <LedGroupSection />
     </>
@@ -112,8 +112,8 @@ function LevelSimPanel() {
         <p class="hint warn-text">Der Standard-Stil der Fader-LEDs ist kein Pegel-Stil. Ohne Pegel-Stil (Gruppe/Slot) bleibt der Ton für diesen Fader aus.</p>
       )}
       <div class="row" style={{ gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
-        {tpl && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(tpl); })}>Vorlage „Aussteuerung“ als Standard</button>}
-        {solid && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(solid); })}>Einfarbig als Standard</button>}
+        {tpl && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(tpl, c.display.fader_led); })}>Vorlage „Aussteuerung“ als Standard</button>}
+        {solid && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(solid, c.display.fader_led); })}>Einfarbig als Standard</button>}
       </div>
       {on && (
         <>
@@ -131,7 +131,7 @@ function LevelSimPanel() {
           <div class="row" style={{ gap: '24px', flexWrap: 'wrap' }}>
             {slots.map((sl) => (
               <div key={sl.index} style={{ textAlign: 'center' }}>
-                {sl.led && <FaderLedBar state={sl.led} value={previewValue(sl.led.style, sl.fader, sl.meter, !!live?.playing)} height={120} label={`Vorschau Fader ${sl.index + 1}`} />}
+                {sl.led && <FaderLedBar state={sl.led} value={previewValue(sl.led.style, sl.fader, sl.meter, !!live?.playing, sl.sim_fill)} height={120} label={`Vorschau Fader ${sl.index + 1}`} />}
                 <div class="muted" style={{ marginTop: '4px' }}>{sl.index + 1}: {SIM_CHANNELS[sl.index]}</div>
               </div>
             ))}

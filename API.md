@@ -118,7 +118,7 @@ Zwei Wege, sich im Kopfhörer zu hören; Wave Link bleibt die Einstellstelle.
 - `PUT /api/config` darf `mode` nicht ersetzen wollen: Umschalten nur über die Action `monitoring.mode`.
 
 ### Fader-LEDs (LED-Leiste neben den Fadern)
-Hardware (aus dem goxlr-utility): pro Fader **zwei Farben** (Farbe 1 = unten, Farbe 2 = oben, Annahme, siehe `display.fader_led_swap`) und ein **Anzeigestil**.
+Hardware (aus dem goxlr-utility): pro Fader **zwei Farben** (`colour_one` = unten, `colour_two` = oben; am Gerät geprüft, Firmware 1.4.3: der erste Farbplatz des Faders ist oben, die Bridge schreibt entsprechend; `display.fader_led_swap` nur für Sonderfälle) und ein **Anzeigestil**.
 Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position, auch bei Motorfahrt). Mehrstufige Verläufe, einzelne LEDs oder ein frei setzbarer Meter-Balken sind in der Hardware **nicht** vorgesehen.
 
 ```json
@@ -156,7 +156,8 @@ Das GoXLR-Routing wird nicht mehr frei eingestellt, sondern folgt aus `device.io
 
 ### Pegelanzeige über Ersatzsignal (`display.level_sim`)
 - `display.level_sim` (bool, Standard `false`): Fader 1-4 liegen fest auf den GoXLR-Kanälen Game, Chat, Music, Sample, die nirgendwohin geroutet sind; je Fader spielt die Bridge einen leisen 60-Hz-Ton, dessen Amplitude dem Wave-Link-Pegel des Slot-Ziels folgt. Nur Slots mit Pegel-Stil (`meter`, empfohlen `gradient_meter`) bekommen einen Ton. Die feste Belegung routet diese vier Kanäle nie; ein abweichendes `device.routing` wird ohnehin abgelehnt.
-- Snapshot: `slots[].meter` (0..1 = -60..0 dBFS, `null` wenn nicht abonniert) und `levelsim` = `{enabled, playing, problems[]}`; `problems` nennt die verletzte Sicherheitsregel (dann ist der Ton aus).
+- Ausschlag je LED-Einstellung (global `display.fader_led`, überschreibbar je Gruppe/Slot): `FaderLed.meter` = `{"gain_db":0,"floor_db":-60,"release_ms":0,"hold_ms":0}`; `gain_db` -20..20 (Empfindlichkeit), `floor_db` -72..-12 (untere Grenze des Anzeigebereichs, darunter dunkel), `release_ms` 0..5000 (Abfall über die ganze Leiste, Anstieg immer sofort), `hold_ms` 0..5000 (Spitzenhaltung). Füllung = clamp((60·m − 60 + gain − floor) / −floor); die Amplitude des Ersatzsignals ist nie größer als bei voller Leiste (-14 dBFS), die harte Grenze von -12 dBFS bleibt.
+- Snapshot: `slots[].sim_fill` (Füllung 0..1, die der Ton gerade darstellt, `null` = kein Ton), `slots[].meter` (0..1 = -60..0 dBFS, `null` wenn nicht abonniert) und `levelsim` = `{enabled, playing, problems[]}`; `problems` nennt die verletzte Sicherheitsregel (dann ist der Ton aus).
 - Vorlagen der Oberfläche: „Aussteuerung (unten Grün, oben Rot)“ und „Aussteuerung einfarbig“, beide `gradient_meter`, statisch.
 
 ### Snapshot (`GET /api/state` und WebSocket `state`)
