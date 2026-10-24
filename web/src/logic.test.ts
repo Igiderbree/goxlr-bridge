@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from './api';
-import { evalCurve, insertPoint, levelWarnings, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
+import { evalCurve, insertPoint, levelWarnings, monitorLevel, monitorOn, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
 
 describe('Kurven', () => {
   it('linear und log halten die Endpunkte', () => {
@@ -46,7 +46,7 @@ function cfg(): Config {
   return {
     schema_version: 1, api: { port: 1, token: '***' }, wavelink: { port: null },
     timing: { touch_timeout_ms: 1, send_interval_ms: 1, motor_settle_ms: 1 },
-    device: { mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [] },
+    device: { mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [], neutral_effects: true },
     display: { brightness: 50, scribble: 'name' }, groups: [g], active_group: 'g1', buttons: {}, encoders: {},
   };
 }
@@ -75,5 +75,33 @@ describe('Hilfen', () => {
   it('moveItem', () => {
     expect(moveItem([1, 2, 3], 0, 1)).toEqual([2, 1, 3]);
     expect(moveItem([1, 2, 3], 0, -1)).toEqual([1, 2, 3]);
+  });
+});
+
+describe('direct monitoring', () => {
+  const base = (): Config => {
+    const c = cfg();
+    c.device.routing = {};
+    c.device.volumes['mic_monitor'] = 80;
+    return c;
+  };
+
+  it('is off without the mic -> headphones route, whatever the level', () => {
+    const c = base();
+    expect(monitorOn(c)).toBe(false);
+    expect(monitorLevel(c)).toBe(0);
+  });
+
+  it('warns when monitoring is switched on or gets louder, not when it gets quieter', () => {
+    const saved = base();
+    const on = base();
+    on.device.routing['mic'] = ['headphones'];
+    expect(levelWarnings(saved, on).some((w) => w.includes('Direct Monitoring'))).toBe(true);
+    const louder = structuredClone(on);
+    louder.device.volumes['mic_monitor'] = 200;
+    expect(levelWarnings(on, louder).some((w) => w.includes('Direct Monitoring'))).toBe(true);
+    const quieter = structuredClone(on);
+    quieter.device.volumes['mic_monitor'] = 10;
+    expect(levelWarnings(on, quieter)).toHaveLength(0);
   });
 });

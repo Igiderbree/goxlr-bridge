@@ -76,3 +76,42 @@ Matrix noch nicht geladen ist). Schreibzugriffe auf so eine Zelle würden von Wa
 ## D15 Offene Punkte ohne Entscheidung des Nutzers
 - Gain 50 / Kopfhörer 100 sind die zuletzt von dir getesteten Werte aus der alten config.toml und wurden übernommen, nicht erhöht.
 - Das Gerät wird bei jeder Verbindung voll initialisiert (inkl. Soft-Reset), wie vom Utility bei kaltem Start; im laufenden Betrieb nur nach erkanntem Reset.
+
+## D16 Index-Mismatch / "GoXLR wurde zurückgesetzt" (Feedback-Runde 1)
+Gemessen: Große Schreibbefehle (Farbkarte 520 B, Scribbles 1024 B) antworten in 4-5 ms, GetButtonStates in 3 ms. "Zu langsame Antwort löst falschen Reset aus"
+ist damit ausgeschlossen (der alte Code wartete nur ca. 60 ms und brach beim ersten falschen Index ab; das ist jetzt 300 ms bzw. 1 s und tolerant).
+Zähler-Verhalten: Die Antwort trägt den eigenen Zähler des Geräts. Ein frisch geöffnetes Handle sieht den alten, großen Zähler der letzten Sitzung
+(`sent 1, got 41825`, harmlos). `sent 7, got 1` ist dagegen die Signatur eines neu gestarteten Gerätezählers (`device::counter_restarted`); eine langsame Antwort
+zeigt die vorige Antwort (`got 6`). Nur die Reset-Signatur löst das Neuschreiben aus, jedes andere Abgleichen wird nur protokolliert.
+Experimente am echten Gerät: (1) Ein zweiter Prozess, der das Gerät nur öffnet und schließt, stört die laufende Bridge nicht. (2) Ein gleichzeitiger
+Befehl aus einem zweiten Prozess führt zu einem USB-STALL (`TSTATUS_USBD_STATUS_STALL_PID`) bei einem der beiden; die Bridge baut danach in ca. 1 s selbst neu auf.
+Welcher Fremdzugriff den Zähler in deinem Fall zurücksetzte, ist nicht bewiesen. Verdacht: ein zweiter Zugriff auf das Gerät (anderes Programm oder ein zweiter `goxlr-bridge`-Prozess, z. B. ein Werkzeug mit `--no-lock`
+gibt es nur für Entwicklung) oder das Treiber-Panel. Beim nächsten Auftreten schreibt die Bridge den Verlauf der letzten 40 Anfragen und die laufenden GoXLR-/Elgato-Prozesse ins Log.
+Mehr als 3 echte Resets in 120 s beenden die Sitzung (Neuaufbau mit Backoff) statt endlos neu zu schreiben.
+
+## D17 Config-Watcher
+Entprellt (Änderung muss 300 ms stabil sein), eigene Schreibvorgänge werden am Inhalts-Hash erkannt und ignoriert, ein neu geladener Inhalt, der der
+laufenden Konfiguration entspricht, löst weder Neuschreiben noch Log aus. Prüfung alle 250 ms. Getestet: identisches Speichern = stumm, Speichern = 1 Eintrag, zwei Schreibvorgänge von außen = 1 Reload.
+Vorherige Ursache der Doppelmeldungen: Die API speicherte die Datei, der Watcher sah die Änderung, bevor die Nachricht den Kern erreichte (zwei Anwendungen derselben Konfiguration).
+
+## D18 Hänger: Watchdog, Panic-Schutz, Logdatei
+Beste Erklärung ohne Log: ein Thread war tot (stiller Panic) oder steckte in einem Treiberaufruf. Jetzt: Panic-Hook schreibt jeden Panic ins Log,
+die Schleifen von Kern und Adaptern laufen nach einem Panic weiter (`catch_unwind`), Locks überleben einen Panic. Watchdog: Kern, GoXLR- und Wave-Link-Adapter melden
+Herzschläge samt Stelle; nach 10/15/30 s Stille Fehlermeldung mit Stelle, nach 30/45/90 s startet sich der Prozess selbst neu (max. 3 mal in Folge, danach Meldung; ein Prozess mit
+mehr als 30 min Laufzeit beginnt die Zählung neu). Log: `logs\goxlr-bridge.log` (1 MB, 3 Dateien). Getestet mit künstlichem Hänger (Testschalter `GXB_TEST_STALL`, `GXB_WATCHDOG_FAST`).
+Display-Schreiben läuft in Einzelschritten (ein Befehl je Schleifendurchlauf), damit Fader/Tasten nie hinter einem Schwung großer Schreibbefehle warten.
+
+## D19 GoXLR-Effekte neutral
+Beim Verbinden, nach jedem echten Reset und bei "Neu schreiben": Robot/Megaphone/HardTune aus, Encoder 1-4 "enabled" = 0 (entkoppelt die Encoder von der DSP),
+Pitch/Gender/Megaphone/HardTune-Amount 0, Reverb/Echo-Amount -36 dB (Minimum; 0 wäre voll nass), Encoder-Positionen 0. Schlüssel aus `EffectKey` des Utility.
+Gemessen: Die Encoder melden auch danach Positionen (`SetEncoderValue(Gender,5)` liest sich als 5 zurück), Encoder-Actions funktionieren also weiter.
+Schalter `device.neutral_effects` (Standard an). Die Effekttasten lösen am Gerät nichts aus, solange die Bridge keine "enabled"-Schlüssel schreibt (tut sie nie).
+Vermutung zur zu hohen Stimme: Pitch/Gender-Encoder standen nach meinem Encoder-Test (auf +24 gedreht) im Gerät; das Gain-Rätsel (40 -> 50 = +2 dB) kann ebenfalls dadurch/durch Kompressor-Standardwerte kommen: nach dem Fix neu messen.
+
+## D20 Direct Monitoring
+`device.volumes.mic_monitor` (Kanal Mic Monitor, 0..255, Standard 0, wird bei jedem Schreiben explizit gesetzt) und Routing Mikrofon -> Kopfhörer (`device.routing.mic` enthält `headphones`).
+Weboberfläche, Seite Gerät: Schalter + Regler + Hinweis zur Doppelung mit dem Wave-Link-Monitor-Mix; Bestätigung beim Speichern, wenn Monitoring lauter wird.
+
+## D21 Git
+Git 2.55 per winget installiert (auf Wunsch). Das Repository beginnt mit dem Snapshot `final.zip` (Stand nach dem Nachtlauf), die Änderungen dieser Runde sind eigene Commits.
+`.gitignore`: target, node_modules, config.json (Token!), backups, logs, Snapshots. `web\dist` und das gepackte Plugin sind versioniert (werden zum Bauen bzw. Ausliefern gebraucht). Snapshots bleiben als Zusatz.

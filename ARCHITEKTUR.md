@@ -161,3 +161,9 @@ goxlr-bridge/
 - Konfiguration: `schema_version` + `configstore::migrate` (ein Schritt je Version); Validierung nur in `Config::validate`.
 - Module: `tusb` (FFI zur Treiber-DLL), `protocol` (Whitelist + Framing), `device` (Request/Response), `setup` (Startkonfiguration),
   `led` (Farbkarte, Tastenzustände, Scribble-Bitmaps via GDI), `ipc` (Named Pipe für CLI-Werkzeuge), `autostart`, `util`.
+
+### Gerätezähler, Effekte und Wächter (Feedback-Runde 1)
+- Antwort-Header-Index = eigener Zähler des Geräts (nicht Echo): neues Handle sieht den alten Zähler; `got <= 2 && sent >= 4` = Gerät neu gestartet; `got == sent-1` = langsam (siehe DECISIONS D16).
+- Effekte neutral: `setup::NEUTRAL_EFFECTS` (Robot/Megaphone/HardTune aus, Encoder-Enabled 0xd5/0xd6/0x150/0x151 = 0, Amounts 0, Reverb/Echo -36), `SetEncoderValue(0..3, 0)`.
+- Wächter: `adapters::Beats` (Herzschlag + Stelle je Thread), `app::watchdog`, Panic-Hook, `logs\goxlr-bridge.log`.
+- Entwicklungsbefehle: `bench`, `effects-test`, `poke-open`, `poke-reset`, `--no-lock` (nur zum Testen neben einem laufenden `run`); Testschalter per Umgebungsvariable: `GXB_TEST_STALL`, `GXB_WATCHDOG_FAST`.

@@ -36,6 +36,8 @@ Das GoXLR-Utility und die TC-Helicon-App dürfen nicht gleichzeitig laufen (`run
 Weboberfläche oder von Hand (wird nach ca. 2 s live übernommen; ungültige Dateien werden ignoriert). Speichern ist atomar, es gibt Backups
 (`backups\`, die letzten 20). Format: siehe `API.md`.
 
+Logs: `logs\goxlr-bridge.log` (rollierend) und die Seite "System". Entwicklungsbefehle: `bench`, `effects-test`, `poke-open`, `poke-reset` (mit `--no-lock` neben einem laufenden `run`).
+
 ## Dokumente
 
 - `API.md` lokale API (REST + WebSocket), `DESIGN.md` Designregeln der Oberfläche
@@ -44,8 +46,8 @@ Weboberfläche oder von Hand (wird nach ca. 2 s live übernommen; ungültige Dat
 
 ## Tests
 
-`cargo test` (46 Unit-Tests: Kurven, Mapping, Echo-Unterdrückung, Config, API-Sicherheit, LED-Format). `web\`: `npm test`. `streamdeck\`: `npm test`.
-Snapshots je Schritt: `powershell -File tools\snapshot.ps1 <name>` legt `.snapshots\<name>.zip` an (kein git installiert, siehe DECISIONS.md D1).
+`cargo test` (50 Unit-Tests: Kurven, Mapping, Echo-Unterdrückung, Config, API-Sicherheit, LED-Format). `web\`: `npm test`. `streamdeck\`: `npm test`.
+Das Projekt liegt in Git (siehe DECISIONS.md D21). Zusätzlich: `powershell -File tools\snapshot.ps1 <name>` legt `.snapshots\<name>.zip` an.
 
 ## Lizenzhinweis
 

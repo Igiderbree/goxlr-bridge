@@ -59,6 +59,8 @@ export interface Config {
     routing: Record<string, string[]>;
     volumes: Record<string, number>;
     faders: string[];
+    /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
+    neutral_effects: boolean;
   };
   display: { brightness: number; scribble: ScribbleMode };
   groups: Group[];

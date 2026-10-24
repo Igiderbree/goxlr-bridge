@@ -327,6 +327,9 @@ pub struct DeviceConfig {
     pub routing: BTreeMap<String, Vec<String>>,
     pub volumes: BTreeMap<String, i64>,
     pub faders: [String; 4],
+    /// Write all GoXLR voice effects neutral/off at start and after every reset and keep the
+    /// encoders from changing the DSP (Wave Link is the only place where audio is shaped).
+    pub neutral_effects: bool,
 }
 
 impl Default for DeviceConfig {
@@ -334,8 +337,9 @@ impl Default for DeviceConfig {
         DeviceConfig {
             mic: MicConfig::default(),
             routing: BTreeMap::from([("mic".into(), vec!["chat_mic".into()]), ("system".into(), vec!["headphones".into()])]),
-            volumes: BTreeMap::from([("system".into(), 255), ("mic".into(), 255), ("headphones".into(), 30)]),
+            volumes: BTreeMap::from([("system".into(), 255), ("mic".into(), 255), ("headphones".into(), 30), ("mic_monitor".into(), 0)]),
             faders: ["line_in".into(), "console".into(), "sample".into(), "music".into()],
+            neutral_effects: true,
         }
     }
 }

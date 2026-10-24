@@ -1,5 +1,20 @@
 # MORGEN
 
+## Update nach deinem Feedback (2026-10-24, Runde 1)
+
+Geändert: Reset-/Hänger-Härtung (D16-D18), GoXLR-Effekte neutral (D19), Direct Monitoring (D20), Git (D21). Neu zu prüfen, mit `target\release\goxlr-bridge.exe run`:
+
+1. **Stimme**: ins PodMic sprechen. Klingt sie jetzt normal? (Effekte werden beim Start neutral geschrieben, im Log steht nichts Besonderes dazu; bei Problemen `goxlr-bridge effects-test` ohne `run` zeigt, ob die Encoder weiter melden.)
+2. **Gain neu messen**: `powershell -File <Projektordner>\meter.ps1` bei Gain 40, dann 50 (gleich laut sprechen). Ist der Unterschied jetzt eher 10 dB?
+3. **Encoder**: Echo-/Gender-/Pitch-/Reverb-Encoder drehen: `goxlr-bridge monitor` zeigt weiter Werte, die Stimme ändert sich nicht.
+4. **Direct Monitoring** (Seite Gerät): einschalten, Pegel langsam erhöhen, Latenz prüfen. Mikrofon im Wave-Link-Monitor-Mix (Personal Mix) stummschalten, sonst doppelt.
+5. **Logs**: `<Projektordner>\logs\goxlr-bridge.log` (auch Seite System). Tritt "GoXLR-Befehlszähler wurde zurückgesetzt" wieder auf, steht dort der Verlauf der letzten Anfragen und die Liste laufender GoXLR-/Elgato-Programme. Bitte die Zeilen schicken.
+6. **Hänger**: Falls die Bridge wieder nicht reagiert: Log zeigt "Watchdog: ... reagiert seit N s nicht (zuletzt: ...)", nach 30-90 s startet sie sich selbst neu.
+
+---
+
+# Stand nach dem Nachtlauf (2026-10-24)
+
 Stand nach dem Nachtlauf (2026-10-24). Details zu Entscheidungen: `DECISIONS.md`.
 
 ## Fertig und getestet (mit echter Hardware, soweit ich ohne dich konnte)

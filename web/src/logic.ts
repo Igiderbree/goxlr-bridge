@@ -149,7 +149,20 @@ export function levelWarnings(saved: Config, draft: Config): string[] {
   const hs = saved.device.volumes['headphones'] ?? 0;
   const hd = draft.device.volumes['headphones'] ?? 0;
   if (hd > hs) w.push(`Kopfhörerpegel steigt von ${hs} auf ${hd} (0 bis 255). Bitte Kopfhörer vorher abnehmen oder prüfen.`);
+  const was = monitorLevel(saved);
+  const now = monitorLevel(draft);
+  if (now > was) w.push(`Direct Monitoring wird lauter (von ${was} auf ${now} von 255). Bitte Kopfhörer vorher abnehmen oder prüfen.`);
   return w;
+}
+
+/** Direct Monitoring (Mikrofon im Kopfhörer, direkt im GoXLR) ist an, wenn Mikrofon -> Kopfhörer geroutet ist. */
+export function monitorOn(c: Config): boolean {
+  return (c.device.routing['mic'] ?? []).includes('headphones');
+}
+
+/** Wirksamer Monitor-Pegel (0, solange Direct Monitoring aus ist). */
+export function monitorLevel(c: Config): number {
+  return monitorOn(c) ? (c.device.volumes['mic_monitor'] ?? 0) : 0;
 }
 
 /** Nächste freie Gruppen-ID (g1, g2, ...). */

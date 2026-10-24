@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { api, errorLines, ROUTING_INPUTS, ROUTING_OUTPUTS, type MicType } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, Field, Loading, PageHeader } from '../components/ui';
-import { GAIN_JUMP_DB } from '../logic';
+import { GAIN_JUMP_DB, monitorOn } from '../logic';
 import { edit, notify, useStore, working } from '../store';
 
 const IN_LABEL: Record<string, string> = {
@@ -27,6 +27,10 @@ export function DeviceView() {
   const hpRaised = hp > (saved.device.volumes['headphones'] ?? 0);
 
   const setGain = (v: number) => edit((c) => { c.device.mic.gain = Math.min(72, Math.max(0, Math.round(v))); });
+  const monOn = monitorOn(cfg);
+  const mon = cfg.device.volumes['mic_monitor'] ?? 0;
+  const setMon = (v: number) => edit((c) => { c.device.volumes['mic_monitor'] = Math.min(255, Math.max(0, Math.round(v))); });
+  const setMonOn = (on: boolean) => toggle('mic', 'headphones', on);
   const setHp = (v: number) => edit((c) => { c.device.volumes['headphones'] = Math.min(255, Math.max(0, Math.round(v))); });
 
   function toggle(i: string, o: string, on: boolean) {
@@ -95,6 +99,24 @@ export function DeviceView() {
           )}
         </section>
       </div>
+      <section class="panel">
+        <h2>Direct Monitoring</h2>
+        <p class="hint">Das Mikrofon geht direkt im GoXLR auf den Kopfhörer, ohne Umweg über Wave Link und mit minimaler Latenz. Standard: aus.</p>
+        <label class="check">
+          <input type="checkbox" checked={monOn} onChange={(e) => setMonOn((e.target as HTMLInputElement).checked)} />
+          <span>Mikrofon direkt auf den Kopfhörer legen</span>
+        </label>
+        <Field label="Mic-Monitor-Pegel (0 bis 255)">
+          <div class="row">
+            <input type="range" min="0" max="255" step="1" value={mon} disabled={!monOn} style={{ flex: 1 }} aria-label="Mic-Monitor-Pegel Regler" onInput={(e) => setMon(Number((e.target as HTMLInputElement).value))} />
+            <input type="number" min="0" max="255" step="1" value={mon} disabled={!monOn} style={{ width: '72px' }} aria-label="Mic-Monitor-Pegel Wert" onInput={(e) => setMon(Number((e.target as HTMLInputElement).value))} />
+          </div>
+        </Field>
+        <div class="alert alert-info" role="note">
+          Bei Direct Monitoring das Mikrofon in Wave Link nicht im Monitor-Mix (Personal Mix) verwenden, sonst hörst du dich doppelt. Der Mic-Monitor-Pegel gilt nur für diesen direkten Weg; der Kopfhörerpegel oben bleibt der Gesamtpegel.
+        </div>
+        {monOn && mon === 0 && <div class="alert alert-warn" role="note">Direct Monitoring ist an, der Pegel steht aber auf 0: du hörst dich nicht.</div>}
+      </section>
       <section class="panel">
         <h2>Routing</h2>
         <p class="hint">Zeile: Eingang, Spalte: Ausgang.</p>

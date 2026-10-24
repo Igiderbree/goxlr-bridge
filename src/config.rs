@@ -28,6 +28,7 @@ pub struct Config {
     pub routing: Vec<(Channel, Vec<Output>)>,
     pub volumes: Vec<(Channel, u8)>,
     pub faders: [Channel; 4],
+    pub neutral_effects: bool,
 }
 
 pub fn from_parts(
@@ -70,11 +71,13 @@ pub fn from_parts(
             bail!("faders: channel `{}` is assigned twice", faders[i]);
         }
     }
-    Ok(Config { mic_type, mic_gain: gain as u16, routing: r, volumes: vols, faders: f })
+    Ok(Config { mic_type, mic_gain: gain as u16, routing: r, volumes: vols, faders: f, neutral_effects: true })
 }
 
 pub fn resolve(d: &DeviceConfig) -> Result<Config> {
-    from_parts(&d.mic.r#type, d.mic.gain, &d.routing, &d.volumes, &d.faders)
+    let mut c = from_parts(&d.mic.r#type, d.mic.gain, &d.routing, &d.volumes, &d.faders)?;
+    c.neutral_effects = d.neutral_effects;
+    Ok(c)
 }
 
 // ---------------------------------------------------------------- legacy config.toml
@@ -106,6 +109,7 @@ pub fn load_legacy(path: &Path) -> Result<DeviceConfig> {
         routing: raw.routing,
         volumes: raw.volumes,
         faders: raw.faders,
+        neutral_effects: true,
     };
     resolve(&d)?;
     Ok(d)
