@@ -70,7 +70,7 @@ Voraussetzung: Windows-Standardgerät ist kein `Game|Chat|Music|Sample (… GoXL
 6. Ausschalten: Schalter aus, Speichern → Fader liegen wieder auf den konfigurierten Kanälen.
 Bekannt: Der Stil `meter` färbt am Gerät nur die ganze Leiste, `gradient_meter` zeigt den Balken. Die Vorschau in der Oberfläche ist eine Näherung.
 ### Line In, Console, Line Out (Teil B)
-1. Neue Version läuft (siehe oben). Beim ersten Start wird die Konfiguration auf Schema 2 umgestellt (Backup liegt in `backups\`); am Gerät ändert sich dabei nichts.
+1. Neue Version läuft (siehe oben). Die Konfiguration wird beim Laden auf Schema 2 umgestellt und beim nächsten Speichern so geschrieben (Backup in `backups\`); am Gerät ändert sich dabei nichts.
 2. `http://127.0.0.1:47800/#/geraet` → Tabelle **Belegung** prüfen (Fader 1-4 = Game/Chat/Music/Sample, Chat Mic = Mikrofon, Broadcast Stream Mix = Line In, Sampler = Console).
 3. **Line In** einschalten, Pegel zunächst niedrig (z. B. 120), Speichern (Bestätigung erscheint bei Sprüngen). In Wave Link den Eingang „Broadcast Stream Mix (… GoXLR)“ hinzufügen (das machst du selbst, die Bridge legt in Wave Link nichts an) und prüfen, dass das Line-In-Signal ankommt.
 4. **Direkt abhören** für Line In an → Signal im Kopfhörer ohne Latenz. Ist „Broadcast Stream Mix“ auch im Monitor-Mix hörbar, erscheint der Doppelhören-Hinweis.

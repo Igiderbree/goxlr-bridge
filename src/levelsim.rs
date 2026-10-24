@@ -404,6 +404,8 @@ pub fn run_live(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<Option<[f32; 
     let mut retry_at: Option<Instant> = None;
     let mut gate = ResetGate::new(shared.goxlr_resets.load(Ordering::Relaxed));
     let mut reported: Vec<String> = Vec::new();
+    // right after the start the GoXLR connects a moment later: stay silent, but do not warn about it
+    let started = Instant::now();
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(v) => {
@@ -476,7 +478,8 @@ pub fn run_live(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<Option<[f32; 
                 sent = [f32::NAN; 4];
             }
             let msgs: Vec<String> = problems.iter().map(Problem::message).collect();
-            if msgs != reported {
+            let startup = started.elapsed() < Duration::from_secs(10) && problems.iter().all(|p| *p == Problem::GoxlrNotConnected);
+            if msgs != reported && !startup {
                 shared.add_log(crate::engine::LogLevel::Warn, format!("Pegelanzeige über Ersatzsignal angehalten: {}", msgs.join("; ")));
                 reported = msgs.clone();
             }
