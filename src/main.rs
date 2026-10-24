@@ -1,6 +1,7 @@
 mod adapters;
 mod api;
 mod app;
+mod audio_out;
 mod autostart;
 mod config;
 mod configstore;
@@ -11,6 +12,7 @@ mod goxlr_adapter;
 mod guard;
 mod ipc;
 mod led;
+mod levelsim;
 mod logfile;
 mod model;
 mod monitoring;
@@ -82,6 +84,21 @@ fn main() -> Result<()> {
         bail!("a `run` process owns the device; stop it first (or edit config.toml and restart it)");
     }
 
+    if cmd == "levelsim-test" {
+        let max = args.iter().position(|a| a == "--max").and_then(|i| args.get(i + 1)).and_then(|s| s.parse::<f32>().ok()).unwrap_or(0.2);
+        let style = args.get(1).map(String::as_str).filter(|s| !s.starts_with("--")).unwrap_or("meter");
+        return levelsim_test_cli(style, max, explicit_cfg);
+    }
+    if cmd == "levelsim-check" {
+        println!("{}", levelsim::check_report().map_err(anyhow::Error::msg)?);
+        return Ok(());
+    }
+    if cmd == "levelsim-rate" {
+        let channel = args.get(1).map(String::as_str).unwrap_or("Browser");
+        let device = args.get(2).cloned().unwrap_or_else(|| "Browser (Elgato Virtual Audio)".into());
+        println!("{}", levelsim::meter_rate_test(channel, &device, 8).map_err(anyhow::Error::msg)?);
+        return Ok(());
+    }
     if cmd == "led-probe" {
         return led_probe_cli(args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1), explicit_cfg);
     }
@@ -214,6 +231,59 @@ fn ensure_alive(x: &mut Goxlr) -> Result<()> {
 /// Activation sequence incl. soft reset, then verify that the device answers.
 fn full_init(x: &mut Goxlr) -> Result<()> {
     x.full_init()
+}
+
+/// One authenticated HTTP call to the running bridge: (status code, body).
+fn http_call(method: &str, path: &str, body: &str, explicit_cfg: &Option<PathBuf>) -> Result<(u16, String)> {
+    use std::io::{Read, Write};
+    let dir = config::data_dir(explicit_cfg.clone())?;
+    let cfg = configstore::ConfigStore::new(&dir).load()?;
+    let port = cfg.api.port;
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        cfg.api.token,
+        body.len()
+    );
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).context("is `goxlr-bridge run` running?")?;
+    s.write_all(req.as_bytes())?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp)?;
+    let code = resp.split_whitespace().nth(1).and_then(|c| c.parse().ok()).unwrap_or(0);
+    let body = resp.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+    Ok((code, body))
+}
+
+/// `levelsim-test [meter|gradient_meter]`: runs the feasibility test in the RUNNING bridge and
+/// prints its progress. Takes about 45 seconds; the GoXLR faders move.
+fn levelsim_test_cli(style: &str, max_amplitude: f32, explicit_cfg: Option<PathBuf>) -> Result<()> {
+    println!("Pegelsimulation, Machbarkeitstest (Stil {style}, höchste Amplitude {max_amplitude}).");
+    println!("Bitte JETZT die Kopfhörer abnehmen. Die Kanäle sind nirgendwohin geroutet, das Signal ist ein leiser 60-Hz-Ton, aber sicher ist sicher.");
+    println!("Beobachte die LED-Leiste neben jedem Fader. Start in 8 Sekunden (Strg+C bricht ab).");
+    if std::env::var("GXB_NO_COUNTDOWN").is_err() {
+        std::thread::sleep(Duration::from_secs(8));
+    }
+    let (code, body) = http_call("POST", "/api/levelsim/test", &format!("{{\"style\":\"{style}\",\"max_amplitude\":{max_amplitude}}}"), &explicit_cfg)?;
+    if code != 200 {
+        bail!("Start abgelehnt ({code}): {body}");
+    }
+    let mut seen = 0;
+    loop {
+        std::thread::sleep(Duration::from_millis(700));
+        let (_, body) = http_call("GET", "/api/levelsim", "", &explicit_cfg)?;
+        let v: serde_json::Value = serde_json::from_str(&body)?;
+        let log = v["log"].as_array().cloned().unwrap_or_default();
+        for line in log.iter().skip(seen) {
+            println!("{}", line.as_str().unwrap_or(""));
+        }
+        seen = log.len();
+        if v["running"] == false {
+            println!("{}", v["result"].as_str().unwrap_or("kein Ergebnis"));
+            for p in v["problems"].as_array().into_iter().flatten() {
+                println!("  Problem: {}", p.as_str().unwrap_or(""));
+            }
+            return Ok(());
+        }
+    }
 }
 
 /// `led-probe <fader 1-4>`: asks the RUNNING bridge to write a colour pattern into all 14 colour slots of

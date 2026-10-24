@@ -1,5 +1,23 @@
 # MORGEN
 
+## Pegelsimulation: Machbarkeitstest (Runde 3), bitte ausführen
+
+Gemessen habe ich schon (siehe ARCHITEKTUR "Pegelsimulation"): Wave-Link-Meter laufen über 60 dB (-60 dB = 0, 0 dBFS = 1) und senden bis zu **20 Nachrichten/s**; WASAPI-Ausgabe aus der Bridge funktioniert.
+Offen sind zwei Beobachtungen an den LED-Leisten. Vorbereitung:
+
+1. **Windows-Standardgerät ändern.** Bei dir ist `Chat (2- TC-HELICON GoXLR)` Standardgerät (Einstellungen > System > Sound > Ausgabe). Bitte auf ein anderes Gerät stellen (z. B. `System (… GoXLR)` bzw. dein übliches). `goxlr-bridge levelsim-check` muss "Standardgerät-Treffer: keine" melden.
+2. **Neue Version bauen und starten** (die laufende Bridge kennt den Test noch nicht): Tray, rechter Klick, Beenden; `cd <Projektordner>; cargo build --release; target\release\goxlr-bridge.exe run`.
+3. **Kopfhörer abnehmen** (die Kanäle sind nirgendwohin geroutet und der Ton ist ein leiser 60-Hz-Sinus; die Bridge prüft das, aber sicher ist sicher).
+4. `<Projektordner>\target\release\goxlr-bridge.exe levelsim-check` (lesend), dann
+   `... levelsim-test meter` und danach `... levelsim-test gradient_meter` (je ca. 45 s; 8 s Vorlauf; Strg+C bricht den Befehl ab, die Bridge räumt selbst auf).
+   Nur zum Anschauen mit minimalem Pegel: `... levelsim-test meter --max 0.01`.
+5. **Beobachten und mir schreiben:**
+   - Frage 1: Zeigt die Leiste des Faders (1 = Game, 2 = Chat, 3 = Music, 4 = Sample) bei den Stufen Pegel an (Stufen steigen: -46, -40, -34, -26, -20, -14 dBFS, je 0,8 s)? Wie hoch wird der Balken, wie viele LEDs je Stufe?
+   - Frage 2: Fährt der Fader danach bei gleichbleibendem Ton von oben nach unten und zurück: wird die Leiste mit der Position kleiner (Pegel nach dem Fader) oder bleibt sie gleich (davor)?
+   - Welcher Stil gefällt (Meter oder Verlauf+Meter)? Springt die Leiste flott genug?
+   - Falls der Test verweigert: die Meldung im Terminal (Problem: …) und im Log `logs\goxlr-bridge.log`.
+
+---
 ## Update Runde 2: Monitoring-Modus, Plugin, Fader-LEDs, Übersicht
 
 Fertig und getestet (Details: DECISIONS D22-D25, ARCHITEKTUR, ROADMAP): Monitoring-Modus direct/wavelink, aufgeräumtes Stream-Deck-Plugin 0.2.0.0, Fader-LED-Designer, neue Übersicht.

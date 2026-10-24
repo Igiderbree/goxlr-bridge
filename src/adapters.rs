@@ -29,6 +29,11 @@ pub enum Msg {
     /// "Am Gerät testen" (API): show a LED setting on one slot for a while.
     LedTest { slot: usize, led: crate::model::FaderLed, sweep: bool },
     LedTestStop,
+    /// Level simulation: `active` puts the faders on Game/Chat/Music/Sample with empty routing,
+    /// `hold` additionally stops Wave Link sync (feasibility test), `style` forces the fader LED style.
+    LevelSim { active: bool, hold: bool, style: Option<crate::model::FaderStyle> },
+    /// Feasibility test: move a fader without Wave Link noticing.
+    TestFader { slot: usize, value: u8 },
     /// Hardware probe of one fader's LED colour slots (API `POST /api/led/probe`).
     LedProbe { fader: usize },
     /// Clean exit: the core undoes what the monitoring mode owns, then acknowledges.

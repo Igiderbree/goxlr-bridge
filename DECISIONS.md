@@ -153,3 +153,10 @@ Annahme (nicht verifiziert): Farbe 1 = unten, Farbe 2 = oben. Falls die Leiste a
 Die Hardware kann die Balkenlänge aber nicht frei setzen, daher gibt es keine echte Pegelanzeige als Balken. Umgesetzt ist "Pegel als Farbe" (`source: level`): Die Balkenlänge bleibt die Faderposition, die Farbe folgt dem Wave-Link-Peak.
 Die Bridge abonniert nur die Meter, die ein Level-LED der aktiven Gruppe braucht (und kündigt sie bei Gruppenwechsel). Verifiziert: Abo mit `subId` wird angenommen; Pegel unter Signal habe ich nicht gesehen (nichts gespielt, nicht gesprochen).
 Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
+
+## D26 Pegelsimulation: erst Machbarkeit, dann Bau (Runde 3)
+- Gebaut ist nur, was für den Machbarkeitstest und die Sicherheit nötig ist (WASAPI-Player, Sicherheitsregeln, Testablauf, Messbefehle). Die eigentliche Funktion (Schalter in der Weboberfläche, Pegelverfolgung im Betrieb) folgt nach den Beobachtungen zu Frage 1 und 2, weil Frage 2 die Auslegung bestimmt (Fader-Gewinn kompensieren oder nicht).
+- Ich habe den LED-Teil nicht selbst "laufen lassen": Er braucht jemanden vor dem Gerät, und die Vorgabe war, vorher die Kopfhörer abnehmen zu lassen. Den technischen Probelauf mit höchstens -40 dBFS konnte ich nicht machen, weil bei dir bereits eine Bridge lief (ich habe sie nicht angefasst).
+- Befund Windows-Standardgerät: `Chat (… GoXLR)` ist Standard. Die Bridge ändert diese Einstellung nie; der Test verweigert sich, bis sie geändert ist.
+- Die API liefert für unbekannte `/api/*`-Pfade jetzt 404 statt der HTML-Seite (aufgefallen, als der neue Endpunkt gegen eine ältere Bridge lief).
+- `levelsim-test` hat ein Zeitfenster von 8 s vor dem Start (Kopfhörer abnehmen) und läuft in der laufenden Bridge, weil nur sie das Gerät besitzt; während des Tests ist die Wave-Link-Kopplung der Fader angehalten (`hold`), Handbewegungen erreichen Wave Link nicht.

@@ -234,6 +234,21 @@ async fn led_probe(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Ap
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn levelsim_status(State(st): State<Arc<Shared>>) -> Json<Value> {
+    Json(serde_json::to_value(st.levelsim.lock_ok().clone()).unwrap_or_default())
+}
+
+async fn levelsim_test(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let style = match body["style"].as_str().unwrap_or("meter") {
+        "meter" => crate::model::FaderStyle::Meter,
+        "gradient_meter" => crate::model::FaderStyle::GradientMeter,
+        other => return Err(invalid(vec![format!("style `{other}`: erlaubt sind meter und gradient_meter")])),
+    };
+    let max_amp = body["max_amplitude"].as_f64().unwrap_or(0.2) as f32;
+    crate::levelsim::start_test(st.clone(), style, max_amp).map_err(|e| err(StatusCode::CONFLICT, e))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
 async fn led_test_stop(State(st): State<Arc<Shared>>) -> Json<Value> {
     let _ = st.tx.send(Msg::LedTestStop);
     Json(json!({ "ok": true }))
@@ -362,6 +377,9 @@ async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
 
 async fn static_files(uri: axum::http::Uri) -> Response {
     let path = uri.path().trim_start_matches('/');
+    if path.starts_with("api/") {
+        return err(StatusCode::NOT_FOUND, "unbekannter API-Pfad").into_response();
+    }
     let path = if path.is_empty() { "index.html" } else { path };
     let (file, name) = match Assets::get(path) {
         Some(f) => (f, path),
@@ -388,6 +406,8 @@ pub fn router(st: Arc<Shared>) -> Router {
         .route("/api/device/apply", post(device_apply))
         .route("/api/led/test", post(led_test).delete(led_test_stop))
         .route("/api/led/probe", post(led_probe))
+        .route("/api/levelsim", get(levelsim_status))
+        .route("/api/levelsim/test", post(levelsim_test))
         .route("/api/logs", get(logs))
         .route("/api/streamdeck", get(streamdeck))
         .route("/api/streamdeck/plugin", get(streamdeck_plugin))

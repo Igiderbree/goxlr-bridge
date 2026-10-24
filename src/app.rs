@@ -16,7 +16,7 @@ use std::{
     collections::VecDeque,
     path::PathBuf,
     sync::{
-        atomic::{AtomicU8, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
         Arc, Mutex, RwLock,
     },
@@ -64,6 +64,10 @@ pub struct Shared {
     pub link_state: AtomicU8,
     pub beats: Arc<Beats>,
     logfile: Mutex<LogFile>,
+    pub goxlr_connected: AtomicBool,
+    pub goxlr_resets: AtomicU64,
+    pub device_applies: AtomicU64,
+    pub levelsim: Mutex<crate::levelsim::LevelSimStatus>,
 }
 
 impl Shared {
@@ -196,6 +200,7 @@ impl Core {
             Msg::StreamdeckClients(_) => "Stream-Deck-Zähler",
             Msg::Log(..) => "Log",
             Msg::LedTest { .. } | Msg::LedTestStop | Msg::LedProbe { .. } => "LED-Test",
+            Msg::LevelSim { .. } | Msg::TestFader { .. } => "Pegelsimulation",
             Msg::Shutdown(_) => "Beenden",
         };
         self.shared.beats.beat(Thread::Core, stage);
@@ -203,6 +208,18 @@ impl Core {
             Msg::Controller(ev) => {
                 if matches!(ev, ControllerEvent::MicLevel(_)) {
                     self.dirty = true;
+                }
+                match &ev {
+                    ControllerEvent::State(s) => {
+                        self.shared.goxlr_connected.store(*s == ConnState::Connected, Ordering::SeqCst);
+                        if *s == ConnState::Connected {
+                            self.shared.device_applies.fetch_add(1, Ordering::SeqCst);
+                        }
+                    }
+                    ControllerEvent::Reset => {
+                        self.shared.goxlr_resets.fetch_add(1, Ordering::SeqCst);
+                    }
+                    _ => {}
                 }
                 let fx = self.engine.controller_event(ev, now);
                 self.dispatch(fx, now);
@@ -237,6 +254,14 @@ impl Core {
             Msg::LedProbe { fader } => {
                 self.shared.add_log(LogLevel::Info, format!("LED-Probe auf Fader {}", fader + 1));
                 let _ = self.controller_tx.send(ControllerCmd::LedProbe { fader });
+            }
+            Msg::LevelSim { active, hold, style } => {
+                let fx = self.engine.set_levelsim(active, hold, style, now);
+                self.dispatch(fx, now);
+            }
+            Msg::TestFader { slot, value } => {
+                let fx = self.engine.test_motor(slot, value, now);
+                self.dispatch(fx, now);
             }
             Msg::LedTestStop => {
                 let fx = self.engine.led_test_stop(now);
@@ -313,6 +338,10 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         link_state: AtomicU8::new(0),
         beats: bus.beats.clone(),
         logfile: Mutex::new(LogFile::open(&dir_for_log)),
+        goxlr_connected: AtomicBool::new(false),
+        goxlr_resets: AtomicU64::new(0),
+        device_applies: AtomicU64::new(0),
+        levelsim: Mutex::new(Default::default()),
     });
     install_panic_hook(shared.clone());
     shared.add_log(LogLevel::Info, format!("goxlr-bridge {} gestartet, Konfiguration {}", env!("CARGO_PKG_VERSION"), store.path.display()));

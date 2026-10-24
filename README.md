@@ -30,6 +30,7 @@ Das GoXLR-Utility und die TC-Helicon-App dürfen nicht gleichzeitig laufen (`run
 | `goxlr-bridge wavelink dump\|raw\|events <s>\|subscribe <s>\|test-write\|set-level` | Wave-Link-Werkzeuge (Entwicklung) |
 | `goxlr-bridge list` | Geräte des Treibers |
 | `goxlr-bridge led-probe <fader 1-4>` | LED-Hardware-Probe an einem Fader (bei laufendem `run`) |
+| `goxlr-bridge levelsim-check` / `levelsim-test [meter\|gradient_meter] [--max A]` / `levelsim-rate [Kanal Gerät]` | Pegelsimulation: Sicherheitsbericht, Machbarkeitstest (bei laufendem `run`), Meter-Ratenmessung |
 
 ## Konfiguration
 

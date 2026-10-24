@@ -5,7 +5,7 @@
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
 use crate::faderled::{self, FaderLedView};
-use crate::model::{Action, Config, DeviceConfig, FaderLed, Group, LedMode, LedSource, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
+use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
 use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -381,6 +381,11 @@ pub struct Engine {
     meters: HashMap<MeterKey, f32>,
     meter_subs: Vec<MeterKey>,
     led_test: Option<LedTest>,
+    /// Level simulation: faders on Game/Chat/Music/Sample with empty routing (see levelsim.rs).
+    levelsim_active: bool,
+    /// Feasibility test: Wave Link sync and hand moves are ignored so the test owns the faders.
+    levelsim_hold: bool,
+    levelsim_style: Option<FaderStyle>,
 }
 
 /// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
@@ -437,6 +442,9 @@ impl Engine {
             meters: HashMap::new(),
             meter_subs: Vec::new(),
             led_test: None,
+            levelsim_active: false,
+            levelsim_hold: false,
+            levelsim_style: None,
         }
     }
 
@@ -541,6 +549,9 @@ impl Engine {
             if t.slot == slot {
                 return t.led.clone();
             }
+        }
+        if let Some(style) = self.levelsim_style {
+            return FaderLed { style, ..FaderLed::default() };
         }
         self.slot_cfg(slot)
             .fader_led
@@ -690,6 +701,9 @@ impl Engine {
 
     /// Bring one fader in line with Wave Link. `force` = unconditional (group switch, connect).
     fn sync_slot(&mut self, slot: usize, now: Instant, force: bool, fx: &mut Vec<Effect>) {
+        if self.levelsim_hold {
+            return; // the feasibility test owns the faders
+        }
         let Some(target) = self.target(slot) else {
             if force {
                 self.motor(slot, 0, now, fx);
@@ -831,6 +845,10 @@ impl Engine {
                 }
                 self.slots[slot].hw = value;
                 self.refresh_display(&mut fx); // a relative LED colour follows the position, also during motor travel
+                if self.levelsim_hold {
+                    fx.push(Effect::Publish); // feasibility test: hand and motor moves are not Wave Link's business
+                    return fx;
+                }
                 if let Some(until) = self.slots[slot].motor_until {
                     if now < until {
                         fx.push(Effect::Publish); // motor travel: show it, do not forward
@@ -1113,7 +1131,41 @@ impl Engine {
 
     /// The device section to write: configuration plus what the monitoring mode owns.
     pub fn effective_device(&self) -> DeviceConfig {
-        self.device_for(self.cfg.monitoring.mode)
+        let mut d = self.device_for(self.cfg.monitoring.mode);
+        if self.levelsim_active {
+            crate::levelsim::apply(&mut d);
+        }
+        d
+    }
+
+    /// Switches the level simulation (or its feasibility test) on or off. Returns the effects:
+    /// the device section is rewritten, and after a test the faders go back to Wave Link.
+    pub fn set_levelsim(&mut self, active: bool, hold: bool, style: Option<FaderStyle>, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let before = self.effective_device();
+        self.levelsim_active = active;
+        self.levelsim_hold = hold;
+        self.levelsim_style = style;
+        let mut fx = Vec::new();
+        if self.effective_device() != before {
+            fx.push(Effect::Controller(ControllerCmd::ApplyDevice(self.effective_device())));
+        }
+        if !hold {
+            self.sync_all(now, true, &mut fx);
+        }
+        self.refresh_display(&mut fx);
+        fx.push(Effect::Publish);
+        fx
+    }
+
+    /// Feasibility test only: moves the fader of `slot`; Wave Link is not told.
+    pub fn test_motor(&mut self, slot: usize, value: u8, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        if slot < SLOTS && self.levelsim_hold {
+            self.motor(slot, value, now, &mut fx);
+        }
+        fx
     }
 
     /// Mutes the mic cell in the monitor mix (our job in direct mode) and opens the guard window.
@@ -2055,4 +2107,46 @@ mod tests {
         assert_eq!(sweep_value(1.7), 255);
         assert!(sweep_value(2.5) > 0 && sweep_value(2.5) < 255);
         assert_eq!(sweep_value(3.3), 0);
+    }
+
+    // ------------------------------------------------------------ level simulation
+
+    #[test]
+    fn levelsim_test_puts_the_faders_on_the_four_channels_routes_nothing_and_forces_the_style() {
+        let (mut e, t0) = engine();
+        let fx = e.set_levelsim(true, true, Some(FaderStyle::Meter), t0 + ms(1000));
+        let d = &devices(&fx)[0];
+        assert_eq!(d.faders, ["game", "chat", "music", "sample"].map(String::from));
+        assert!(["game", "chat", "music", "sample"].iter().all(|c| !d.routing.contains_key(*c) && d.volumes[*c] == 255));
+        assert!(e.snapshot(t0).slots.iter().all(|s| s.led.style == FaderStyle::Meter));
+    }
+
+    #[test]
+    fn during_the_test_wave_link_does_not_move_the_faders_and_hand_moves_do_not_reach_it() {
+        let (mut e, t0) = engine();
+        e.set_levelsim(true, true, Some(FaderStyle::Meter), t0 + ms(1000));
+        let ext = ChannelPatch { id: "c1".into(), mixes: vec![CellPatch { id: "m1".into(), level: Some(0.9), muted: None }], ..Default::default() };
+        let fx = e.audio_event(AudioEvent::Channel(ext), t0 + ms(2000));
+        assert!(motors(&fx).is_empty(), "no Wave Link driven motor while the test owns the faders");
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 40 }, t0 + ms(3000));
+        assert!(levels(&fx).is_empty(), "a moved fader is not a Wave Link level during the test");
+        let fx = e.test_motor(1, 77, t0 + ms(3100));
+        assert_eq!(motors(&fx), vec![(1, 77)], "the test can still drive the motor");
+    }
+
+    #[test]
+    fn test_motor_is_refused_outside_a_test() {
+        let (mut e, t0) = engine();
+        assert!(e.test_motor(0, 10, t0 + ms(100)).is_empty());
+    }
+
+    #[test]
+    fn ending_the_test_restores_the_device_and_brings_the_faders_back_to_wave_link() {
+        let (mut e, t0) = engine();
+        let original = e.effective_device();
+        e.set_levelsim(true, true, Some(FaderStyle::GradientMeter), t0 + ms(1000));
+        let fx = e.set_levelsim(false, false, None, t0 + ms(9000));
+        assert_eq!(devices(&fx)[0], original, "back to the configured fader channels");
+        assert_eq!(motors(&fx), vec![(0, 128), (1, 128), (2, 128), (3, 128)], "faders follow Wave Link again");
+        assert!(e.snapshot(t0).slots.iter().all(|s| s.led.style == FaderStyle::Gradient));
     }}

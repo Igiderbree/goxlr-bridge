@@ -180,6 +180,7 @@ Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position
 | `GET /api/system` | `{"version","config_path","autostart":{"enabled":false}}` |
 | `POST /api/system/autostart` | Body `{"enabled":bool}` |
 | `POST /api/led/test` / `DELETE /api/led/test` | LED-Darstellung am Gerät testen (siehe Fader-LEDs) |
+| `GET /api/levelsim` / `POST /api/levelsim/test` | Entwicklung: Status und Start des Machbarkeitstests der Pegelsimulation (Body `{"style":"meter"|"gradient_meter","max_amplitude":0.2}`) |
 | `POST /api/led/probe` | Entwicklung: Body `{"fader":0..3}`, schreibt ein Farbmuster in alle 14 Farbplätze eines Faders (3 Stile je 7 s) und stellt danach die Anzeige wieder her |
 
 ## WebSocket `GET /api/ws[?token=..]`

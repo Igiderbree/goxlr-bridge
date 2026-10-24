@@ -79,3 +79,28 @@ pub fn related_processes() -> Vec<String> {
     unsafe { CloseHandle(snap) };
     out
 }
+
+/// Executable name of a process id (None if it is gone or cannot be read).
+pub fn process_name(pid: u32) -> Option<String> {
+    if pid == 0 {
+        return Some("Windows-Systemklänge".into());
+    }
+    let snap = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snap == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut found = None;
+    let mut e: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
+    e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+    let mut ok = unsafe { Process32FirstW(snap, &mut e) } != 0;
+    while ok {
+        if e.th32ProcessID == pid {
+            let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            found = Some(String::from_utf16_lossy(&e.szExeFile[..len]));
+            break;
+        }
+        ok = unsafe { Process32NextW(snap, &mut e) } != 0;
+    }
+    unsafe { CloseHandle(snap) };
+    found
+}

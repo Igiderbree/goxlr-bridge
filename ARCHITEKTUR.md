@@ -173,3 +173,30 @@ goxlr-bridge/
 - LED: `faderled.rs` (Farbformel, Validierung), `FaderLed` in `model.rs` (Auflösung Slot > Gruppe > `display.fader_led`), `engine.rs` (Gerätetest, Rate-Limit, Meter-Abos), `led.rs`/`goxlr_adapter.rs` (Farbkarte Eintrag 0/1 je Fader, `SetFaderDisplayMode`, Scribble-Cache).
 - Meter: `AudioCmd::Meters` / `AudioEvent::Meter`, `wl_adapter.rs` (Abo-Abgleich, Parser). Offizielles Plugin als Referenz: `...\com.elgato.wave-link.sdPlugin\bin\plugin.js` (nicht verschlüsselt, lesbar).
 - Wave-Link-Zelle im Monitor-Mix: gehört im Modus direct der Bridge (stumm), siehe DECISIONS D22.
+
+## Pegelsimulation (Machbarkeit, Runde 3)
+
+Idee: Die LED-Leisten sollen wie beim Original "springen". Fader 1-4 liegen auf den GoXLR-Kanälen Game, Chat, Music, Sample (nirgendwohin geroutet);
+die Bridge spielt per WASAPI in die vier Windows-Geräte `Game|Chat|Music|Sample (2- TC-HELICON GoXLR)` ein leises Ersatzsignal, dessen Amplitude dem Wave-Link-Pegel des Slots folgt;
+Fader-Stil Meter bzw. Verlauf+Meter. Ob das geht, hängt an zwei Fragen, die nur jemand mit Blick auf die LEDs beantworten kann (siehe unten).
+
+### Gemessen (am echten System)
+- **Wave-Link-Meter, Skala:** Ein Ton mit Amplitude 0,1 (-20 dBFS) ergab 0,658 = (60 + dBFS) / 60: die Meter laufen linear über 60 dB (-60 dB = 0, 0 dBFS = 1). Umkehrung für die Simulation: `dBFS = 60 * meter - 60`, `Amplitude = 10^(dBFS/20)`.
+- **Frage 3, Update-Rate von `levelMeterChanged`:** bei dauernd wechselndem Signal (4 Hz Modulation) **19,5 Nachrichten/s** (Abstand im Mittel 51 ms, min 49, max 101); bei Stufen 10/s; bei konstantem Signal nur bei Änderung (Abstände bis über 1 s). Mehr als etwa 20 Hz ist nicht zu erwarten. Messbefehl: `goxlr-bridge levelsim-rate Game "Game (Elgato Virtual Audio)"` (spielt einen leisen Ton in einen Kanal, der in keinem Mix hörbar ist; verweigert sich, wenn der Kanal hörbar ist).
+- **WASAPI aus der Bridge:** Die vier Geräte sind aus dem Bridge-Prozess sichtbar und aktiv (38 Wiedergabegeräte). Der Ton-Player (geteilter Modus, ereignisgesteuert, 60-Hz-Sinus, Amplitude hart auf 0,25 begrenzt, weiches Ein-/Ausblenden) läuft; sein Signal kam im Wave-Link-Meter an.
+- **Sicherheitsprüfung live:** `goxlr-bridge levelsim-check` zeigt, was die Regeln sehen. **Befund: `Chat (2- TC-HELICON GoXLR)` ist auf diesem PC das Windows-Standardgerät (Standard und Multimedia).** Die Regeln würden den Betrieb deshalb stoppen. Vor dem Test muss das Standardgerät geändert werden (z. B. auf `System (… GoXLR)` oder ein Wave-Link-Gerät); das ist eine Windows-Einstellung, die die Bridge nie selbst ändert.
+- Kein fremdes Audio aktiv auf den vier Geräten (fünf inaktive Sitzungen auf Chat, zwei auf Game/Music, eine auf Sample).
+
+### Offen: Fragen 1 und 2 (Beobachtung nötig)
+1. Zeigt die LED-Leiste Pegel an, wenn der Kanal nirgendwohin geroutet ist?
+2. Misst der GoXLR vor oder nach dem Fader? (Pegelstufen bei vollem Fader, dann fährt der Fader bei konstantem Signal 100 % -> 0 % -> 100 %: ändert sich die Leiste mit der Position = nach dem Fader.)
+Der Test ist fertig: `goxlr-bridge levelsim-test meter` bzw. `gradient_meter` (siehe MORGEN.md). Er wertet nichts aus, er zeigt es auf der Leiste.
+Folgerung für den Bau: Ist der Pegel hinter dem Fader gemessen, muss die Amplitude um den Fader-Gewinn angehoben werden (begrenzt auf `MAX_AMPLITUDE`), bei niedrigem Fader zeigt die Leiste dann zwangsläufig wenig. Ist er davor, folgt die Leiste direkt dem Wave-Link-Pegel.
+
+### Sicherheitsregeln (umgesetzt in `levelsim.rs`, getestet, vor und während des Abspielens)
+- Routing der vier Kanäle in der Konfiguration leer; zusätzlich schreibt die Bridge für die Simulation selbst eine Gerätekonfiguration ohne diese Routen (`levelsim::apply`).
+- GoXLR verbunden; kein GoXLR-Reset seit Beginn (nach einem Reset ist das Routing unbekannt); das Gerät hat die Konfiguration bestätigt (Zähler `device_applies`) bevor ein Ton startet.
+- Keines der vier Geräte ist Windows-Standardgerät (Standard, Multimedia, Kommunikation).
+- Kein anderes Programm gibt auf den vier Geräten Audio aus (aktive Sitzungen anderer Prozesse, per `IAudioSessionManager2`).
+- Jede Regelverletzung stoppt das Abspielen sofort (Player wird beendet, Signal blendet in 30 ms aus), schreibt eine Warnung ins Log und stellt die Geräte- und Fader-Konfiguration wieder her (`Cleanup`).
+- Signal: 60-Hz-Sinus, Amplitude hart auf 0,25 (-12 dBFS) begrenzt; Testamplituden bis 0,2 (-14 dBFS), `--max <Amplitude>` begrenzt weiter.
