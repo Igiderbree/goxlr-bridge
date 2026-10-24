@@ -1,5 +1,7 @@
 //! Local REST + WebSocket API and the embedded web UI (see API.md).
 
+use crate::util::{LockExt, RwLockExt};
+
 use crate::adapters::Msg;
 use crate::app::Shared;
 use crate::configstore;
@@ -85,8 +87,8 @@ pub fn check_request(path: &str, host: Option<&str>, origin: Option<&str>, sec_f
 }
 
 async fn guard(State(st): State<Arc<Shared>>, req: Request, next: Next) -> Response {
-    let port = st.config.read().unwrap().api.port;
-    let expected = st.config.read().unwrap().api.token.clone();
+    let port = st.config.read_ok().api.port;
+    let expected = st.config.read_ok().api.token.clone();
     let h = req.headers();
     let get = |n: &str| h.get(n).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let bearer = get("authorization").and_then(|a| a.strip_prefix("Bearer ").map(str::to_owned));
@@ -101,7 +103,7 @@ async fn guard(State(st): State<Arc<Shared>>, req: Request, next: Next) -> Respo
 // ------------------------------------------------------------------ handlers
 
 fn snapshot_data(st: &Shared) -> Value {
-    serde_json::from_str::<Value>(&st.snapshot.read().unwrap()).map(|v| v["data"].clone()).unwrap_or(Value::Null)
+    serde_json::from_str::<Value>(&st.snapshot.read_ok()).map(|v| v["data"].clone()).unwrap_or(Value::Null)
 }
 
 async fn version() -> Json<Value> {
@@ -117,21 +119,21 @@ async fn matrix(State(st): State<Arc<Shared>>) -> Json<Value> {
 }
 
 async fn groups(State(st): State<Arc<Shared>>) -> Json<Value> {
-    let cfg = st.config.read().unwrap();
+    let cfg = st.config.read_ok();
     Json(Value::Array(cfg.groups.iter().map(|g| json!({ "id": g.id, "name": g.name, "kind": g.kind, "color": g.color, "alt": g.alt })).collect()))
 }
 
 async fn get_config(State(st): State<Arc<Shared>>) -> Json<Config> {
-    Json(configstore::masked(&st.config.read().unwrap()))
+    Json(configstore::masked(&st.config.read_ok()))
 }
 
 async fn export_config(State(st): State<Arc<Shared>>) -> Response {
-    let text = serde_json::to_string_pretty(&configstore::masked(&st.config.read().unwrap())).unwrap_or_default();
+    let text = serde_json::to_string_pretty(&configstore::masked(&st.config.read_ok())).unwrap_or_default();
     ([(header::CONTENT_TYPE, "application/json"), (header::CONTENT_DISPOSITION, "attachment; filename=\"goxlr-bridge-config.json\"")], text).into_response()
 }
 
 async fn put_config(State(st): State<Arc<Shared>>, Json(mut cfg): Json<Config>) -> Api<Json<Value>> {
-    let current = st.config.read().unwrap().clone();
+    let current = st.config.read_ok().clone();
     if cfg.api.token == configstore::MASK || cfg.api.token.is_empty() {
         cfg.api.token = current.api.token.clone();
     }
@@ -183,7 +185,7 @@ fn parse_action(st: &Shared, mut body: Value) -> Result<(Action, Source), Vec<St
         o.remove("source");
     }
     let action: Action = serde_json::from_value(body).map_err(|e| vec![format!("ungültige Action: {e}")])?;
-    let errors = action.check(&st.config.read().unwrap());
+    let errors = action.check(&st.config.read_ok());
     if errors.is_empty() {
         Ok((action, source))
     } else {
@@ -220,7 +222,7 @@ async fn device_apply(State(st): State<Arc<Shared>>) -> Json<Value> {
 
 async fn logs(State(st): State<Arc<Shared>>, Query(q): Query<HashMap<String, String>>) -> Json<Value> {
     let limit: usize = q.get("limit").and_then(|l| l.parse().ok()).unwrap_or(200).min(500);
-    let logs = st.logs.lock().unwrap();
+    let logs = st.logs.lock_ok();
     let skip = logs.len().saturating_sub(limit);
     Json(serde_json::to_value(logs.iter().skip(skip).collect::<Vec<_>>()).unwrap_or_default())
 }
@@ -235,7 +237,7 @@ fn plugin_path(st: &Shared) -> Option<std::path::PathBuf> {
 }
 
 async fn streamdeck(State(st): State<Arc<Shared>>) -> Json<Value> {
-    let token = st.config.read().unwrap().api.token.clone();
+    let token = st.config.read_ok().api.token.clone();
     Json(json!({
         "token": token,
         "clients": st.streamdeck_clients.load(Ordering::Relaxed),
@@ -274,7 +276,7 @@ fn set_clients(st: &Shared, delta: isize) {
 
 async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
     let mut rx = st.events.subscribe();
-    let first = st.snapshot.read().unwrap().clone();
+    let first = st.snapshot.read_ok().clone();
     if !first.is_empty() && sock.send(Message::Text(first)).await.is_err() {
         return;
     }
@@ -319,7 +321,7 @@ async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
                 match ev {
                     Ok(s) => { if sock.send(Message::Text(s)).await.is_err() { break; } }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
-                        let latest = st.snapshot.read().unwrap().clone();
+                        let latest = st.snapshot.read_ok().clone();
                         if sock.send(Message::Text(latest)).await.is_err() { break; }
                     }
                     Err(_) => break,

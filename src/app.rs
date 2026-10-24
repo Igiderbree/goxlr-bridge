@@ -1,11 +1,14 @@
 //! The running application: wires adapters, engine, config store, API and tray together.
 
-use crate::adapters::{supervise_audio, supervise_controller, Bus, Msg};
+use crate::util::{LockExt, RwLockExt};
+
+use crate::adapters::{supervise_audio, supervise_controller, Beats, Bus, Msg, Thread};
 use crate::configstore::ConfigStore;
 use crate::engine::{AudioCmd, ConnState, ControllerCmd, ControllerEvent, Effect, Engine, LogLevel};
 use crate::goxlr_adapter::GoxlrAdapter;
 use crate::model::{Config, Source};
 use crate::wl_adapter::WaveLinkAdapter;
+use crate::logfile::LogFile;
 use crate::{api, guard, ipc, tray, util};
 use anyhow::Result;
 use serde::Serialize;
@@ -21,7 +24,24 @@ use std::{
 };
 
 const LOG_KEEP: usize = 500;
+
+static SHARED: std::sync::OnceLock<Arc<Shared>> = std::sync::OnceLock::new();
+
+/// Every panic, in any thread, ends up in the log with thread name and location.
+fn install_panic_hook(shared: Arc<Shared>) {
+    let _ = SHARED.set(shared);
+    std::panic::set_hook(Box::new(|info| {
+        let thread = std::thread::current();
+        let text = format!("PANIC im Thread `{}`: {info}", thread.name().unwrap_or("?"));
+        match SHARED.get() {
+            Some(s) => s.add_log(LogLevel::Error, text),
+            None => eprintln!("{text}"),
+        }
+    }));
+}
 const PUBLISH_EVERY: Duration = Duration::from_millis(100);
+const CONFIG_DEBOUNCE: Duration = Duration::from_millis(300);
+const WATCH_EVERY: Duration = Duration::from_millis(250);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LogEntry {
@@ -42,13 +62,16 @@ pub struct Shared {
     pub streamdeck_clients: AtomicUsize,
     /// 0 = both disconnected, 1 = one connected, 2 = both connected (tray icon).
     pub link_state: AtomicU8,
+    pub beats: Arc<Beats>,
+    logfile: Mutex<LogFile>,
 }
 
 impl Shared {
     pub fn add_log(&self, level: LogLevel, msg: String) {
         let entry = LogEntry { time: util::iso(SystemTime::now()), level, msg };
         eprintln!("[{}] {:?}: {}", entry.time, entry.level, entry.msg);
-        let mut logs = self.logs.lock().unwrap();
+        self.logfile.lock_ok().write_line(&format!("{} {:?} {}", entry.time, entry.level, entry.msg));
+        let mut logs = self.logs.lock_ok();
         logs.push_back(entry.clone());
         while logs.len() > LOG_KEEP {
             logs.pop_front();
@@ -70,7 +93,9 @@ struct Core {
     dirty: bool,
     last_publish: Instant,
     config_stamp: Option<SystemTime>,
-    last_config_check: Instant,
+    /// A changed file stamp waits CONFIG_DEBOUNCE before it is looked at (editors write in bursts).
+    pending_change: Option<(Option<SystemTime>, Instant)>,
+    last_watch: Instant,
 }
 
 impl Core {
@@ -89,7 +114,7 @@ impl Core {
                     match self.shared.store.save(&cfg) {
                         Ok(()) => {
                             self.config_stamp = file_stamp(&self.shared.store.path);
-                            *self.shared.config.write().unwrap() = *cfg;
+                            *self.shared.config.write_ok() = *cfg;
                         }
                         Err(e) => self.shared.add_log(LogLevel::Error, format!("Konfiguration nicht gespeichert: {e:#}")),
                     }
@@ -104,7 +129,7 @@ impl Core {
             Ok(mut cfg) => {
                 // the token lives in the file but is never replaced by an edit made elsewhere with an empty one
                 if cfg.api.token.is_empty() {
-                    cfg.api.token = self.shared.config.read().unwrap().api.token.clone();
+                    cfg.api.token = self.shared.config.read_ok().api.token.clone();
                 }
                 self.config_stamp = file_stamp(&self.shared.store.path);
                 self.apply_config(cfg, now);
@@ -117,11 +142,37 @@ impl Core {
     }
 
     fn apply_config(&mut self, cfg: Config, now: Instant) {
-        *self.shared.config.write().unwrap() = cfg.clone();
+        if cfg == *self.engine.config() {
+            return; // nothing changed (e.g. our own save coming back): no reload, no log
+        }
+        *self.shared.config.write_ok() = cfg.clone();
         let fx = self.engine.set_config(cfg, now);
         self.dispatch(fx, now);
         let _ = self.shared.events.send(r#"{"type":"config_changed"}"#.to_string());
         self.shared.add_log(LogLevel::Info, "Konfiguration übernommen".into());
+    }
+
+    /// Debounced file watcher: a changed file must stay unchanged for CONFIG_DEBOUNCE, and a
+    /// file with the content this process wrote or loaded itself is ignored.
+    fn watch_config(&mut self, now: Instant) {
+        let stamp = file_stamp(&self.shared.store.path);
+        if stamp == self.config_stamp || stamp.is_none() {
+            self.pending_change = None;
+            return;
+        }
+        match self.pending_change {
+            Some((s, since)) if s == stamp => {
+                if now.duration_since(since) >= CONFIG_DEBOUNCE {
+                    self.pending_change = None;
+                    self.config_stamp = stamp;
+                    if !self.shared.store.is_own_content() {
+                        self.shared.add_log(LogLevel::Info, "config.json wurde von außen geändert, wird neu geladen".into());
+                        self.reload_from_disk(now);
+                    }
+                }
+            }
+            _ => self.pending_change = Some((stamp, now)),
+        }
     }
 
     fn publish(&mut self, now: Instant) {
@@ -130,13 +181,22 @@ impl Core {
         let n = (c.goxlr == ConnState::Connected) as u8 + (c.wavelink == ConnState::Connected) as u8;
         self.shared.link_state.store(n, Ordering::Relaxed);
         let json = serde_json::json!({ "type": "state", "data": snap }).to_string();
-        *self.shared.snapshot.write().unwrap() = json.clone();
+        *self.shared.snapshot.write_ok() = json.clone();
         let _ = self.shared.events.send(json);
         self.dirty = false;
         self.last_publish = now;
     }
 
     fn handle(&mut self, msg: Msg, now: Instant) {
+        let stage = match &msg {
+            Msg::Controller(_) => "Controller-Ereignis",
+            Msg::Audio(_) => "Audio-Ereignis",
+            Msg::Action { .. } => "Action",
+            Msg::SetConfig(_) => "Konfiguration übernehmen",
+            Msg::StreamdeckClients(_) => "Stream-Deck-Zähler",
+            Msg::Log(..) => "Log",
+        };
+        self.shared.beats.beat(Thread::Core, stage);
         match msg {
             Msg::Controller(ev) => {
                 if matches!(ev, ControllerEvent::MicLevel(_)) {
@@ -171,27 +231,35 @@ impl Core {
         }
     }
 
+    /// Runs one step of the core; a panic in it is logged and the core keeps running.
+    fn guarded(&mut self, what: &str, f: impl FnOnce(&mut Core)) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_err() {
+            self.shared.add_log(LogLevel::Error, format!("Kern: interner Fehler (Panic) in `{what}`, der Kern läuft weiter"));
+        }
+    }
+
     fn run(mut self, rx: Receiver<Msg>) {
+        self.shared.beats.set_active(Thread::Core, true);
         loop {
             let now = Instant::now();
             match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(m) => self.handle(m, now),
+                Ok(m) => self.guarded("Nachricht", |c| c.handle(m, now)),
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let now = Instant::now();
-            let fx = self.engine.tick(now);
-            self.dispatch(fx, now);
-            if now.duration_since(self.last_config_check) > Duration::from_secs(2) {
-                self.last_config_check = now;
-                let stamp = file_stamp(&self.shared.store.path);
-                if stamp.is_some() && stamp != self.config_stamp {
-                    self.shared.add_log(LogLevel::Info, "config.json wurde geändert, wird neu geladen".into());
-                    self.reload_from_disk(now);
-                }
+            self.guarded("Tick", |c| {
+                let fx = c.engine.tick(now);
+                c.dispatch(fx, now);
+            });
+            if now.duration_since(self.last_watch) >= WATCH_EVERY {
+                self.last_watch = now;
+                self.guarded("Konfigurationsüberwachung", |c| c.watch_config(now));
             }
+            self.shared.beats.beat(Thread::Core, "Warten");
             if self.dirty && now.duration_since(self.last_publish) >= PUBLISH_EVERY {
-                self.publish(now);
+                self.guarded("Zustand veröffentlichen", |c| c.publish(now));
+                self.dirty = false; // after a panic as well: no endless retry
             }
         }
     }
@@ -201,9 +269,12 @@ impl Core {
 pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let dir = crate::config::data_dir(explicit_cfg)?;
     let (store, cfg) = ConfigStore::open(&dir)?;
-    let _lock = guard::acquire()?;
+    // after a watchdog restart the old process may still hold the lock for a moment
+    let restarted = std::env::var("GXB_RESTARTS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let _lock = retry_if(restarted > 0, || guard::acquire())?;
     guard::check_no_conflicts()?;
 
+    let dir_for_log = dir.clone();
     let (tx, rx) = mpsc::channel::<Msg>();
     let (ctl_tx, ctl_rx) = mpsc::channel::<ControllerCmd>();
     let (aud_tx, aud_rx) = mpsc::channel::<AudioCmd>();
@@ -220,12 +291,18 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         tx: tx.clone(),
         streamdeck_clients: AtomicUsize::new(0),
         link_state: AtomicU8::new(0),
+        beats: bus.beats.clone(),
+        logfile: Mutex::new(LogFile::open(&dir_for_log)),
     });
+    install_panic_hook(shared.clone());
     shared.add_log(LogLevel::Info, format!("goxlr-bridge {} gestartet, Konfiguration {}", env!("CARGO_PKG_VERSION"), store.path.display()));
 
     // tools (`monitor`, `level`, `probe`) talk to this process over the named pipe
     let pipe = ipc::Shared::new();
-    ipc::serve(pipe.clone())?;
+    retry_if(restarted > 0, || ipc::serve(pipe.clone()))?;
+    if restarted > 0 {
+        shared.add_log(LogLevel::Warn, format!("Neustart durch den Watchdog (Versuch {restarted})"));
+    }
 
     let engine = Engine::new(cfg.clone());
     let core = Core {
@@ -236,7 +313,8 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         dirty: true,
         last_publish: Instant::now() - PUBLISH_EVERY,
         config_stamp: file_stamp(&store.path),
-        last_config_check: Instant::now(),
+        pending_change: None,
+        last_watch: Instant::now(),
     };
     // the device section goes first so the controller writes it right after connecting
     let _ = ctl_tx.send(ControllerCmd::ApplyDevice(cfg.device.clone()));
@@ -251,6 +329,9 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let wl_port = cfg.wavelink.port;
     std::thread::Builder::new().name("wavelink".into()).spawn(move || supervise_audio(Box::new(WaveLinkAdapter::new(wl_port)), b, aud_rx))?;
 
+    let wd_shared = shared.clone();
+    std::thread::Builder::new().name("watchdog".into()).spawn(move || watchdog(wd_shared))?;
+
     let port = cfg.api.port;
     let api_shared = shared.clone();
     std::thread::Builder::new().name("api".into()).spawn(move || {
@@ -260,4 +341,87 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     })?;
 
     tray::run(shared, port) // blocks on the main thread until "Beenden"
+}
+
+/// Runs `f` once, or up to 15 times (1 s apart) when `retry` is set.
+fn retry_if<T>(retry: bool, mut f: impl FnMut() -> Result<T>) -> Result<T> {
+    let attempts = if retry { 15 } else { 1 };
+    let mut last = None;
+    for i in 0..attempts {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) => last = Some(e),
+        }
+        if i + 1 < attempts {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
+    Err(last.unwrap())
+}
+
+/// How long a thread may stay silent (while marked active) before it is reported / the process restarts.
+fn limits(t: Thread) -> (Duration, Duration) {
+    if std::env::var("GXB_WATCHDOG_FAST").is_ok() {
+        return (Duration::from_secs(2), Duration::from_secs(6)); // test hook
+    }
+    match t {
+        Thread::Core => (Duration::from_secs(10), Duration::from_secs(30)),
+        Thread::Goxlr => (Duration::from_secs(15), Duration::from_secs(45)),
+        Thread::WaveLink => (Duration::from_secs(30), Duration::from_secs(90)),
+    }
+}
+
+fn watchdog(shared: Arc<Shared>) {
+    let started = Instant::now();
+    let mut reported = [false; 3];
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        for t in Thread::ALL {
+            let (age_ms, stage, active) = shared.beats.status(t);
+            let age = Duration::from_millis(age_ms);
+            let (warn, fatal) = limits(t);
+            let i = t as usize;
+            if active && age >= warn {
+                if !reported[i] {
+                    reported[i] = true;
+                    shared.add_log(LogLevel::Error, format!("Watchdog: {} reagiert seit {} s nicht (zuletzt: {stage})", t.name(), age.as_secs()));
+                }
+                if age >= fatal {
+                    restart_process(&shared, t, stage, started.elapsed());
+                }
+            } else if reported[i] {
+                reported[i] = false;
+                shared.add_log(LogLevel::Info, format!("Watchdog: {} reagiert wieder", t.name()));
+            }
+        }
+    }
+}
+
+/// A thread is stuck for good (typically inside a driver call that never returns): start a
+/// fresh process and exit. Limited to 3 consecutive restarts; a process that ran for more than
+/// 30 minutes starts the count over.
+fn restart_process(shared: &Shared, t: Thread, stage: &str, uptime: Duration) {
+    let previous = std::env::var("GXB_RESTARTS").ok().and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+    let count = if uptime > Duration::from_secs(1800) { 1 } else { previous + 1 };
+    if count > 3 {
+        shared.add_log(LogLevel::Error, "Watchdog: Neustart-Limit erreicht, bitte goxlr-bridge von Hand neu starten".into());
+        std::thread::sleep(Duration::from_secs(60));
+        return;
+    }
+    shared.add_log(LogLevel::Error, format!("Watchdog: {} hängt in `{stage}`, Prozess wird neu gestartet (Versuch {count})", t.name()));
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => {
+            shared.add_log(LogLevel::Error, format!("Watchdog: Pfad der exe unbekannt ({e})"));
+            return;
+        }
+    };
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match std::process::Command::new(exe).args(args).env("GXB_RESTARTS", count.to_string()).spawn() {
+        Ok(_) => {
+            std::thread::sleep(Duration::from_millis(300)); // let the log reach the file
+            std::process::exit(3);
+        }
+        Err(e) => shared.add_log(LogLevel::Error, format!("Watchdog: Neustart fehlgeschlagen ({e})")),
+    }
 }

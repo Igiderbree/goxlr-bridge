@@ -11,6 +11,8 @@
 //! are rejected. The first instance is created with FILE_FLAG_FIRST_PIPE_INSTANCE so another
 //! process cannot squat on the name.
 
+use crate::util::{LockExt};
+
 use anyhow::{bail, Result};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -51,14 +53,14 @@ impl Shared {
     }
 
     pub fn update(&self, f: impl FnOnce(&mut State)) {
-        let mut s = self.state.lock().unwrap();
+        let mut s = self.state.lock_ok();
         f(&mut s);
         s.version += 1;
         self.changed.notify_all();
     }
 
     fn snapshot(&self) -> State {
-        self.state.lock().unwrap().clone()
+        self.state.lock_ok().clone()
     }
 }
 
@@ -169,7 +171,7 @@ fn handle(client: SendHandle, shared: &Shared) {
 
 fn watch(h: HANDLE, shared: &Shared) {
     let mut last = String::new();
-    let mut guard = shared.state.lock().unwrap();
+    let mut guard = shared.state.lock_ok();
     loop {
         if guard.controls != last && !guard.controls.is_empty() {
             last = guard.controls.clone();
@@ -178,7 +180,7 @@ fn watch(h: HANDLE, shared: &Shared) {
             if !write_line(h, &out) {
                 return;
             }
-            guard = shared.state.lock().unwrap();
+            guard = shared.state.lock_ok();
         }
         guard = shared.changed.wait_timeout(guard, Duration::from_secs(2)).unwrap().0;
     }

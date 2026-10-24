@@ -2,6 +2,8 @@
 //! message loop; `run` returns only if the tray cannot be created (the process then keeps
 //! serving headless).
 
+use crate::util::{LockExt, RwLockExt};
+
 use crate::app::Shared;
 use anyhow::{bail, Result};
 use std::sync::{atomic::Ordering, Arc, OnceLock};
@@ -74,7 +76,7 @@ fn make_icon(state: u8) -> HICON {
 
 fn tooltip_and_state(c: &Ctx) -> (String, u8) {
     let state = c.shared.link_state.load(Ordering::Relaxed);
-    let snap: serde_json::Value = serde_json::from_str(&c.shared.snapshot.read().unwrap()).unwrap_or_default();
+    let snap: serde_json::Value = serde_json::from_str(&c.shared.snapshot.read_ok()).unwrap_or_default();
     let name = |v: &serde_json::Value| match v.as_str() {
         Some("connected") => "verbunden",
         Some("connecting") => "verbindet",
@@ -133,7 +135,7 @@ static LAST_TIP: std::sync::Mutex<String> = std::sync::Mutex::new(String::new())
 fn refresh(hwnd: HWND, force: bool) {
     let Some(c) = CTX.get() else { return };
     let (tip, state) = tooltip_and_state(c);
-    let mut last = LAST_TIP.lock().unwrap();
+    let mut last = LAST_TIP.lock_ok();
     if force || LAST_STATE.swap(state, Ordering::Relaxed) != state || *last != tip {
         *last = tip.clone();
         let icon = make_icon(state);

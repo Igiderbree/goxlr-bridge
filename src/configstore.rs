@@ -5,8 +5,14 @@ use crate::util;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::{
+    collections::hash_map::DefaultHasher,
     fs,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
     time::SystemTime,
 };
 
@@ -17,6 +23,15 @@ pub const MASK: &str = "***";
 pub struct ConfigStore {
     pub path: PathBuf,
     backups: PathBuf,
+    /// Hash of the text this process last wrote or loaded: the file watcher ignores changes
+    /// whose content equals it (our own writes).
+    last_hash: Arc<AtomicU64>,
+}
+
+pub fn text_hash(text: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -57,7 +72,7 @@ pub fn masked(c: &Config) -> Config {
 
 impl ConfigStore {
     pub fn new(dir: &Path) -> Self {
-        ConfigStore { path: dir.join("config.json"), backups: dir.join("backups") }
+        ConfigStore { path: dir.join("config.json"), backups: dir.join("backups"), last_hash: Arc::new(AtomicU64::new(0)) }
     }
 
     /// Loads config.json; creates it on first start (importing a legacy config.toml device
@@ -91,6 +106,7 @@ impl ConfigStore {
 
     pub fn load(&self) -> Result<Config> {
         let text = fs::read_to_string(&self.path).with_context(|| format!("cannot read {}", self.path.display()))?;
+        self.last_hash.store(text_hash(&text), Ordering::SeqCst);
         let cfg = parse(&text)?;
         let errors = cfg.validate();
         if !errors.is_empty() {
@@ -119,10 +135,16 @@ impl ConfigStore {
             }
             self.prune()?;
         }
+        self.last_hash.store(text_hash(&text), Ordering::SeqCst);
         let tmp = self.path.with_extension("json.tmp");
         fs::write(&tmp, text).with_context(|| format!("cannot write {}", tmp.display()))?;
         fs::rename(&tmp, &self.path).context("cannot replace config.json")?;
         Ok(())
+    }
+
+    /// True if the file on disk has the content this process last wrote or loaded.
+    pub fn is_own_content(&self) -> bool {
+        fs::read_to_string(&self.path).is_ok_and(|t| text_hash(&t) == self.last_hash.load(Ordering::SeqCst))
     }
 
     fn prune(&self) -> Result<()> {
@@ -204,6 +226,16 @@ mod tests {
     }
 
     #[test]
+    fn older_config_without_new_device_fields_gets_safe_defaults() {
+        let cfg = parse(r#"{"device":{"mic":{"type":"dynamic","gain":50},"volumes":{"headphones":100}}}"#).unwrap();
+        assert!(cfg.device.neutral_effects, "effects are neutralised unless switched off explicitly");
+        assert_eq!(cfg.device.volumes.get("mic_monitor"), None, "an explicit volumes map stays as written; setup writes mic monitor 0 itself");
+        assert!(Config::default().device.volumes.contains_key("mic_monitor"));
+        assert_eq!(Config::default().device.volumes["mic_monitor"], 0);
+        assert!(!Config::default().device.routing["mic"].contains(&"headphones".to_string()), "direct monitoring is off by default");
+    }
+
+    #[test]
     fn save_makes_backups_and_prunes() {
         let d = tmpdir("save");
         let (store, mut cfg) = ConfigStore::open(&d).unwrap();
@@ -243,6 +275,21 @@ mod tests {
         let name = store.list_backups().unwrap()[0].name.clone();
         let restored = store.restore(&name).unwrap();
         assert_eq!(restored.api.token, cfg.api.token);
+        fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn own_writes_are_recognised_and_foreign_edits_are_not() {
+        let d = tmpdir("own");
+        let (store, mut cfg) = ConfigStore::open(&d).unwrap();
+        assert!(store.is_own_content());
+        cfg.display.brightness = 42;
+        store.save(&cfg).unwrap();
+        assert!(store.is_own_content(), "our own save is not a foreign change");
+        fs::write(&store.path, serde_json::to_string_pretty(&cfg).unwrap() + "\n ").unwrap();
+        assert!(!store.is_own_content(), "an edit by someone else is detected");
+        store.load().unwrap();
+        assert!(store.is_own_content(), "after loading, the content counts as known");
         fs::remove_dir_all(d).unwrap();
     }
 

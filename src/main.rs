@@ -10,6 +10,7 @@ mod goxlr_adapter;
 mod guard;
 mod ipc;
 mod led;
+mod logfile;
 mod model;
 mod protocol;
 mod setup;
@@ -79,7 +80,8 @@ fn main() -> Result<()> {
         bail!("a `run` process owns the device; stop it first (or edit config.toml and restart it)");
     }
 
-    let _lock = guard::acquire()?;
+    // `--no-lock` is for development only (tests that must run next to a running `run` process)
+    let _lock = if args.iter().any(|a| a == "--no-lock") { None } else { Some(guard::acquire()?) };
     guard::check_no_conflicts()?;
     let api = tusb::Api::load()?;
 
@@ -104,10 +106,26 @@ fn main() -> Result<()> {
 /// Commands that open the device themselves (no `run` process is active).
 fn direct(api: &tusb::Api, cmd: &str, args: &[String], explicit_cfg: Option<PathBuf>, secs: u64) -> Result<()> {
     let index = find_goxlr(api)?;
-    let writes = matches!(cmd, "move" | "assign" | "apply");
+    let writes = matches!(cmd, "move" | "assign" | "apply" | "bench" | "effects-test" | "poke-reset");
     let mut x = Goxlr::new(api.open_index(index)?, writes);
     match cmd {
         "probe" => probe(&mut x),
+        "bench" => bench(&mut x),
+        "poke-open" => {
+            // development: opened and closed only; shows whether merely opening disturbs a running bridge
+            println!("device opened and closed");
+            Ok(())
+        }
+        "poke-reset" => {
+            // development: sends ResetCommandIndex like a foreign program would
+            let req = protocol::build_request(protocol::Command::ResetCommandIndex, 0, &[]);
+            x.raw_handle().send_request(2, 0, 0, &req)?;
+            std::thread::sleep(Duration::from_millis(10));
+            let answer = x.raw_handle().read_response(3, 0, 0, protocol::READ_LEN).map(|(d, _)| d.len());
+            println!("ResetCommandIndex sent, answer: {answer:?}");
+            Ok(())
+        }
+        "effects-test" => effects_test(&mut x),
         "monitor" => {
             ensure_alive(&mut x)?;
             let mut last = None;
@@ -191,6 +209,51 @@ fn ensure_alive(x: &mut Goxlr) -> Result<()> {
 /// Activation sequence incl. soft reset, then verify that the device answers.
 fn full_init(x: &mut Goxlr) -> Result<()> {
     x.full_init()
+}
+
+/// Development: neutral effects, then checks that the encoders still report positions.
+fn effects_test(x: &mut Goxlr) -> Result<()> {
+    ensure_alive(x)?;
+    setup::neutralise_effects(x)?;
+    println!("neutral effects written");
+    println!("encoders after neutralising: {:?}", x.button_states()?.encoders);
+    x.set_encoder_value(1, 5)?;
+    std::thread::sleep(Duration::from_millis(100));
+    println!("Gender set to 5, reads back: {:?}", x.button_states()?.encoders);
+    x.set_encoder_value(1, 0)?;
+    std::thread::sleep(Duration::from_millis(100));
+    println!("Gender set to 0, reads back: {:?}", x.button_states()?.encoders);
+    Ok(())
+}
+
+/// Development: latency of small and big requests (writes colours and scribbles, like `run` does).
+fn bench(x: &mut Goxlr) -> Result<()> {
+    use std::time::Instant;
+    ensure_alive(x)?;
+    let t = Instant::now();
+    for _ in 0..50 {
+        x.button_states()?;
+    }
+    println!("GetButtonStates: {:.1} ms im Mittel (50x)", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
+    let slots: Vec<engine::SlotView> = (0..4).map(|i| engine::SlotView { index: i, name: format!("S{i}"), color: Some("#2EBD59".into()), muted: false, value_text: None, group_name: "G".into() }).collect();
+    let map = led::build(&slots, &[], 100)?;
+    let t = Instant::now();
+    x.request(protocol::Command::SetColourMap, &map)?;
+    println!("SetColourMap (520 B): {} ms", t.elapsed().as_millis());
+    let t = Instant::now();
+    x.request(protocol::Command::SetButtonStates, &[2u8; 24])?;
+    println!("SetButtonStates (24 B): {} ms", t.elapsed().as_millis());
+    for i in 0..4u8 {
+        let img = led::render_scribble("Gruppe", &format!("Slot {i}"), "", false);
+        let t = Instant::now();
+        x.request(protocol::Command::SetScribble(i), &img)?;
+        println!("SetScribble {i} (1024 B): {} ms", t.elapsed().as_millis());
+    }
+    println!("resyncs={} device_resets={}", x.resyncs, x.device_resets);
+    for d in x.take_diag() {
+        println!("diag: {d}");
+    }
+    Ok(())
 }
 
 fn probe(x: &mut Goxlr) -> Result<()> {

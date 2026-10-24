@@ -3,3 +3,7 @@ dist/
 *.log
 com.goxlr-bridge.streamdeck.sdPlugin/bin/
 com.goxlr-bridge.streamdeck.sdPlugin/logs/
+
+!dist/
+dist/*
+!dist/*.streamDeckPlugin

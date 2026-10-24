@@ -1,7 +1,7 @@
 //! Wave Link 3 as an `AudioBackend`: keeps the matrix model current from notifications and
 //! applies level/mute commands (JSON-RPC over the local WebSocket, see wavelink.rs).
 
-use crate::adapters::{AudioBackend, Bus};
+use crate::adapters::{AudioBackend, Bus, Thread};
 use crate::engine::{AudioCmd, AudioEvent, CellPatch, ChannelPatch, ConnState, LogLevel, MCell, MChannel, MMix, Matrix, MixPatch};
 use crate::model::Target;
 use crate::wavelink::Client;
@@ -119,11 +119,21 @@ impl AudioBackend for WaveLinkAdapter {
         bus.audio(AudioEvent::Matrix(matrix.clone()));
         c.set_read_timeout(Duration::from_millis(25))?;
         let mut queue: Vec<Value> = std::mem::take(&mut c.pending);
+        bus.beats.set_active(Thread::WaveLink, true);
+        struct Off(std::sync::Arc<crate::adapters::Beats>);
+        impl Drop for Off {
+            fn drop(&mut self) {
+                self.0.set_active(Thread::WaveLink, false);
+            }
+        }
+        let _off = Off(bus.beats.clone());
         loop {
             if bus.stopped() {
                 return Ok(());
             }
+            bus.beats.beat(Thread::WaveLink, "Warten");
             while let Ok(cmd) = cmds.try_recv() {
+                bus.beats.beat(Thread::WaveLink, "Befehl senden");
                 if let Err(e) = apply(&mut c, &cmd) {
                     let msg = format!("{e:#}");
                     if msg.contains("rpc error") {
