@@ -1,5 +1,6 @@
 mod adapters;
 mod api;
+mod api_net;
 mod app;
 mod audio_out;
 mod autostart;
@@ -11,11 +12,13 @@ mod faderled;
 mod goxlr_adapter;
 mod guard;
 mod ipc;
+mod lan;
 mod led;
 mod levelsim;
 mod logfile;
 mod model;
 mod monitoring;
+mod netsec;
 mod protocol;
 mod setup;
 mod tray;
@@ -62,6 +65,9 @@ fn main() -> Result<()> {
     let explicit_cfg = args.iter().position(|a| a == "--config").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     if cmd == "run" {
         return app::run(explicit_cfg);
+    }
+    if cmd == "serve-only" {
+        return app::serve_only(explicit_cfg);
     }
     let secs: u64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(10);
 

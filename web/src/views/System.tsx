@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type SystemInfo, type VersionInfo } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, PageHeader } from '../components/ui';
+import { NetworkSection } from './Network';
 import { getState, isDirty, loadConfig, notify, putConfig, useStore } from '../store';
 
 function fmtTime(t: string): string {
@@ -136,6 +137,7 @@ export function SystemView() {
           <div style={{ marginTop: '8px' }}><ErrorList lines={importErr} title="Import fehlgeschlagen" /></div>
         </section>
       </div>
+      <NetworkSection />
       <section class="panel">
         <h2>Backups</h2>
         {!backups ? <p class="muted">Lade …</p> : backups.length === 0 ? <p class="muted">Keine Backups vorhanden.</p> : (

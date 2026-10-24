@@ -431,6 +431,33 @@ pub struct WavelinkConfig {
     pub port: Option<u16>,
 }
 
+/// Optional access to the web UI from the home network (default off). The local listener on
+/// 127.0.0.1 always stays as it is; the network listener always needs a login.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetworkConfig {
+    pub enabled: bool,
+    /// Port of the network listener (the local one is `api.port`).
+    pub port: u16,
+    /// Extra names/addresses accepted in the Host header (besides the bridge's own private addresses).
+    pub hosts: Vec<String>,
+    pub mdns: bool,
+    /// The mDNS name without ".local".
+    pub mdns_name: String,
+    /// Idle time after which a login session ends.
+    pub session_hours: u32,
+    /// Argon2 hash (PHC string) of the administrator password; never leaves the bridge.
+    pub password_hash: String,
+    /// Argon2 hash of the optional "view only" password (empty = no such role).
+    pub viewer_hash: String,
+}
+
+impl Default for NetworkConfig {
+    fn default() -> Self {
+        NetworkConfig { enabled: false, port: 47801, hosts: Vec::new(), mdns: false, mdns_name: "goxlr-bridge".into(), session_hours: 12, password_hash: String::new(), viewer_hash: String::new() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timing {
@@ -517,6 +544,7 @@ pub struct Config {
     pub buttons: BTreeMap<String, Action>,
     pub encoders: BTreeMap<String, EncoderBinding>,
     pub monitoring: MonitoringConfig,
+    pub network: NetworkConfig,
     pub led_templates: Vec<LedTemplate>,
     /// Internal: default groups were filled from the Wave Link matrix once.
     pub autofill_done: bool,
@@ -548,6 +576,7 @@ impl Default for Config {
             buttons,
             encoders: BTreeMap::new(),
             monitoring: MonitoringConfig::default(),
+            network: NetworkConfig::default(),
             led_templates: Vec::new(),
             autofill_done: false,
             monitoring_autofilled: false,
@@ -653,6 +682,27 @@ impl Config {
         }
         if m.mode == MonitorMode::Direct && (m.mic_channel.trim().is_empty() || m.monitor_mix.trim().is_empty()) {
             e.push("monitoring: Modus direct braucht Mic-Kanal und Monitor-Mix".into());
+        }
+        let n = &self.network;
+        if !(1024..=65535).contains(&n.port) || n.port == self.api.port {
+            e.push("network.port muss 1024..65535 sein und sich von api.port unterscheiden".into());
+        }
+        if n.enabled && n.password_hash.is_empty() {
+            e.push("network: Zugriff im Netzwerk braucht ein Passwort".into());
+        }
+        for (what, h) in [("password_hash", &n.password_hash), ("viewer_hash", &n.viewer_hash)] {
+            if !h.is_empty() && !h.starts_with("$argon2") {
+                e.push(format!("network.{what} ist kein Argon2-Hash"));
+            }
+        }
+        if n.hosts.len() > 10 || n.hosts.iter().any(|h| !crate::netsec::valid_host(h)) {
+            e.push("network.hosts: höchstens 10 gültige Namen oder IPv4-Adressen".into());
+        }
+        if !crate::netsec::valid_label(&n.mdns_name) {
+            e.push("network.mdns_name: nur Kleinbuchstaben, Ziffern und Bindestriche (1 bis 40 Zeichen)".into());
+        }
+        if !(1..=168).contains(&n.session_hours) {
+            e.push("network.session_hours muss 1..168 sein".into());
         }
         self.display.fader_led.validate("display.fader_led", &mut e);
         let mut tids = BTreeSet::new();

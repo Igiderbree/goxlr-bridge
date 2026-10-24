@@ -44,7 +44,22 @@ Bitte zuerst die neue Version starten (`target\release\goxlr-bridge.exe run`; vo
    - "Relativ" nach Wave-Link-Pegel: Test starten und laut sprechen/Musik spielen (Pegel des Slot-Ziels); falls nichts passiert, bitte Bescheid sagen.
 4. **Übersicht**: Monitoring-Umschalter, Live-Fader mit LED-Leiste, "Letzte Warnungen".
 
-### Offene Fragen
+#### Netzwerkzugriff (Weboberfläche im Heimnetz)
+Die Bridge ändert die Windows-Firewall nie. Standard ist aus; lokal ändert sich nichts.
+1. Bridge starten, `http://127.0.0.1:47800/` → **System** → Abschnitt **Netzwerkzugriff**.
+2. Administrator-Passwort setzen (mindestens 10 Zeichen), optional ein Nur-Ansicht-Passwort (muss ein anderes sein).
+3. **Im Netzwerk erreichbar** einschalten. Die erkannten privaten Adressen und URLs erscheinen (Port 47801).
+4. Firewall: den angezeigten PowerShell-Befehl kopieren und in einer **Administrator**-PowerShell ausführen (Regel nur Profil „Privat“, nur Port 47801, nur diese .exe). Wieder entfernen mit dem angezeigten Entfernen-Befehl.
+5. Am Handy (gleiches WLAN): die URL öffnen (`http://<PC-IP>:47801/`), anmelden. Prüfen: Übersicht, Gruppenwahl, Monitoring-Modus, Fader bewegen.
+6. Mit dem Nur-Ansicht-Passwort anmelden: sehen ja, bedienen nein. System/Gerät-Experimente/Stream Deck nur am PC.
+7. Falsches Passwort 5× eingeben → Sperre mit Wartezeit; danach geht es wieder.
+8. Sitzung in der System-Seite widerrufen → das Handy landet beim nächsten Klick wieder im Login. „Alle abmelden“ ebenso.
+9. mDNS einschalten (Name z. B. `goxlr-bridge`) → `http://goxlr-bridge.local:47801/` (Firewall-Befehl danach neu anzeigen lassen: enthält dann zusätzlich UDP 5353).
+10. Ausschalten: Schalter aus → Handy erreicht nichts mehr, Sitzungen sind beendet.
+Hinweis: reines HTTP (kein TLS), nur im Heimnetz; von außen nur per VPN, nie per Portfreigabe.
+Gegenprobe ohne Gerät: `tools\lantest.ps1` (siehe Kopf des Skripts; braucht `serve-only` mit eigenem Config-Ordner).
+
+## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).
 

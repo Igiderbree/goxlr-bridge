@@ -1,6 +1,7 @@
 // Zentraler Zustand: Snapshot (WebSocket), gespeicherte Konfiguration, Entwurf, Logs.
 import { useEffect, useState } from 'preact/hooks';
-import { api, errorLines, type ActionInfo, type Config, type LogEntry, type Snapshot, type WsMessage } from './api';
+import { canWrite as sessionCanWrite, gate as sessionGate, type Session } from './access';
+import { api, ApiError, errorLines, setCsrf, setUnauthorizedHandler, type ActionInfo, type Config, type LogEntry, type Snapshot, type WsMessage } from './api';
 import { confirmDialog } from './components/Dialog';
 import { levelWarnings, validateConfig } from './logic';
 
@@ -19,11 +20,15 @@ export interface State {
   saving: boolean;
   saveErrors: string[];
   notice: string | null;
+  /** null = noch nicht geladen. */
+  session: Session | null;
+  sessionError: string | null;
 }
 
 let state: State = {
   snapshot: null, ws: 'connecting', everConnected: false, config: null, draft: null, configError: null,
   actions: [], logs: [], externalChange: false, saving: false, saveErrors: [], notice: null,
+  session: null, sessionError: null,
 };
 const listeners = new Set<() => void>();
 
@@ -50,6 +55,7 @@ export const isDirty = (s: State) => s.draft !== null && JSON.stringify(s.draft)
 
 /** Entwurf ändern: Funktion mutiert eine Kopie. */
 export function edit(fn: (c: Config) => void) {
+  if (!sessionCanWrite(state.session)) return;
   const base = state.draft ?? state.config;
   if (!base) return;
   const next = structuredClone(base);
@@ -102,7 +108,7 @@ async function loadStatic() {
 /** Speichert den Entwurf (PUT /api/config) nach lokaler Prüfung und Bestätigung von Pegelsprüngen. */
 export async function saveDraft(): Promise<boolean> {
   const { draft, config } = state;
-  if (!draft || !config) return false;
+  if (!draft || !config || !sessionCanWrite(state.session)) return false;
   const local = validateConfig(draft);
   if (local.length) {
     set({ saveErrors: local });
@@ -122,6 +128,7 @@ export async function saveDraft(): Promise<boolean> {
 }
 
 export async function putConfig(c: Config): Promise<boolean> {
+  if (!sessionCanWrite(state.session)) return false;
   set({ saving: true, saveErrors: [] });
   try {
     await api.putConfig(c);
@@ -141,22 +148,78 @@ function onConfigChanged() {
 }
 
 let started = false;
+let socket: WebSocket | null = null;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+/** Erhöht sich bei Abmeldung, damit alte Sockets nicht neu verbinden. */
+let epoch = 0;
+
+export const sessionState = (s: State) => sessionGate(s.session);
+export const writable = (s: State) => sessionCanWrite(s.session);
+
+/** Daten einer beendeten Sitzung verwerfen (nichts davon darf nach Abmeldung sichtbar bleiben). */
+function clearData() {
+  set({ snapshot: null, config: null, draft: null, configError: null, actions: [], logs: [], externalChange: false, saveErrors: [], ws: 'connecting', everConnected: false });
+}
+
+function toLogin() {
+  epoch++;
+  clearTimeout(reconnectTimer);
+  const old = socket;
+  socket = null;
+  if (old) { old.onclose = null; old.close(); }
+  setCsrf(null);
+  clearData();
+  set({ session: { authenticated: false, local: false } });
+}
+
+function adopt(session: Session) {
+  setCsrf(session.csrf ?? null);
+  set({ session, sessionError: null });
+  epoch++;
+  connect(0, epoch);
+}
+
+export async function loadSession(): Promise<void> {
+  try {
+    const session = await api.session();
+    if (session.local || session.authenticated) adopt(session);
+    else set({ session });
+  } catch (e) {
+    set({ sessionError: errorLines(e)[0] ?? 'Fehler' });
+    reconnectTimer = setTimeout(() => void loadSession(), 3000);
+  }
+}
+
+/** Anmeldung; wirft ApiError (401, 429 mit retryAfter). */
+export async function login(password: string): Promise<void> {
+  const r = await api.login(password);
+  adopt({ authenticated: true, role: r.role, local: false, csrf: r.csrf });
+}
+
+export async function logout(): Promise<void> {
+  try { await api.logout(); } catch (e) { if (!(e instanceof ApiError) || e.status !== 401) notify(errorLines(e)[0] ?? 'Fehler'); }
+  toLogin();
+}
+
 export function start() {
   if (started) return;
   started = true;
-  connect();
+  setUnauthorizedHandler(() => { if (state.session && !state.session.local && state.session.authenticated) toLogin(); });
+  void loadSession();
 }
 
-function connect(attempt = 0) {
+function connect(attempt: number, ep: number) {
+  if (ep !== epoch) return;
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   set({ ws: 'connecting' });
   let ws: WebSocket;
   try {
     ws = new WebSocket(`${proto}://${location.host}/api/ws`);
   } catch {
-    scheduleReconnect(attempt);
+    scheduleReconnect(attempt, ep);
     return;
   }
+  socket = ws;
   let opened = false;
   ws.onopen = () => {
     opened = true;
@@ -175,13 +238,27 @@ function connect(attempt = 0) {
     else if (msg.type === 'config_changed') onConfigChanged();
   };
   ws.onclose = () => {
+    if (ep !== epoch) return;
     set({ ws: 'closed' });
-    scheduleReconnect(opened ? 0 : attempt + 1);
+    void recheckSession().then(() => scheduleReconnect(opened ? 0 : attempt + 1, ep));
   };
   ws.onerror = () => ws.close();
 }
 
-function scheduleReconnect(attempt: number) {
+/** Im Netz: nach Verbindungsverlust prüfen, ob die Sitzung noch gilt (sonst Anmeldung zeigen). */
+async function recheckSession() {
+  if (!state.session || state.session.local) return;
+  try {
+    const s = await api.session();
+    if (!s.authenticated) toLogin();
+  } catch {
+    /* Bridge nicht erreichbar: weiter versuchen */
+  }
+}
+
+function scheduleReconnect(attempt: number, ep: number) {
+  if (ep !== epoch) return;
   const delay = Math.min(10000, 500 * 2 ** attempt);
-  setTimeout(() => connect(attempt), delay);
+  clearTimeout(reconnectTimer);
+  reconnectTimer = setTimeout(() => connect(attempt, ep), delay);
 }

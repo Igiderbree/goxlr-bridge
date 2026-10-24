@@ -3,6 +3,8 @@
 use crate::util::{LockExt, RwLockExt};
 
 use crate::adapters::Msg;
+use crate::api_net;
+use axum::Extension;
 use crate::app::Shared;
 use crate::configstore;
 use crate::engine::LogLevel;
@@ -17,7 +19,7 @@ use axum::{
     http::{header, StatusCode},
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use rust_embed::RustEmbed;
@@ -30,11 +32,20 @@ struct Assets;
 
 type Api<T> = Result<T, (StatusCode, Json<Value>)>;
 
-fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
+/// Who sends a request: the local listener (no login), a logged-in network session, or an
+/// anonymous network visitor (only the UI files and the login are reachable).
+#[derive(Clone, Debug)]
+pub enum Principal {
+    Local,
+    Lan { role: crate::netsec::Role, session: String, csrf: String },
+    Anonymous,
+}
+
+pub(crate) fn err(code: StatusCode, msg: impl Into<String>) -> (StatusCode, Json<Value>) {
     (code, Json(json!({ "error": msg.into() })))
 }
 
-fn invalid(errors: Vec<String>) -> (StatusCode, Json<Value>) {
+pub(crate) fn invalid(errors: Vec<String>) -> (StatusCode, Json<Value>) {
     (StatusCode::UNPROCESSABLE_ENTITY, Json(json!({ "errors": errors })))
 }
 
@@ -86,7 +97,7 @@ pub fn check_request(path: &str, host: Option<&str>, origin: Option<&str>, sec_f
     }
 }
 
-async fn guard(State(st): State<Arc<Shared>>, req: Request, next: Next) -> Response {
+async fn guard(State(st): State<Arc<Shared>>, mut req: Request, next: Next) -> Response {
     let port = st.config.read_ok().api.port;
     let expected = st.config.read_ok().api.token.clone();
     let h = req.headers();
@@ -94,7 +105,10 @@ async fn guard(State(st): State<Arc<Shared>>, req: Request, next: Next) -> Respo
     let bearer = get("authorization").and_then(|a| a.strip_prefix("Bearer ").map(str::to_owned));
     let token = bearer.or_else(|| req.uri().query().and_then(query_token));
     match check_request(req.uri().path(), get("host").as_deref(), get("origin").as_deref(), get("sec-fetch-site").as_deref(), token.as_deref(), &expected, port) {
-        Verdict::Allow => next.run(req).await,
+        Verdict::Allow => {
+            req.extensions_mut().insert(Principal::Local);
+            next.run(req).await
+        }
         Verdict::Forbidden => err(StatusCode::FORBIDDEN, "Host oder Origin nicht erlaubt").into_response(),
         Verdict::Unauthorized => err(StatusCode::UNAUTHORIZED, "Token erforderlich").into_response(),
     }
@@ -132,8 +146,13 @@ async fn export_config(State(st): State<Arc<Shared>>) -> Response {
     ([(header::CONTENT_TYPE, "application/json"), (header::CONTENT_DISPOSITION, "attachment; filename=\"goxlr-bridge-config.json\"")], text).into_response()
 }
 
-async fn put_config(State(st): State<Arc<Shared>>, Json(mut cfg): Json<Config>) -> Api<Json<Value>> {
+async fn put_config(State(st): State<Arc<Shared>>, Extension(principal): Extension<Principal>, Json(mut cfg): Json<Config>) -> Api<Json<Value>> {
     let current = st.config.read_ok().clone();
+    // network access settings and password hashes change only through /api/network* (local), never through a config upload
+    cfg.network = current.network.clone();
+    if !matches!(principal, Principal::Local) {
+        cfg.api = current.api.clone(); // a network admin cannot touch the local port or the Stream Deck token
+    }
     if cfg.api.token == configstore::MASK || cfg.api.token.is_empty() {
         cfg.api.token = current.api.token.clone();
     }
@@ -304,8 +323,11 @@ async fn set_autostart(State(_st): State<Arc<Shared>>, Json(body): Json<Value>) 
 
 // ------------------------------------------------------------------ websocket
 
-async fn ws_upgrade(State(st): State<Arc<Shared>>, ws: WebSocketUpgrade) -> Response {
-    ws.on_upgrade(move |sock| client_loop(sock, st))
+async fn ws_upgrade(State(st): State<Arc<Shared>>, Extension(p): Extension<Principal>, ws: WebSocketUpgrade) -> Response {
+    // a "view only" session receives the live state but may not send actions; only the local side counts as Stream Deck
+    let can_act = !matches!(p, Principal::Lan { role: crate::netsec::Role::Viewer, .. });
+    let local = matches!(p, Principal::Local);
+    ws.on_upgrade(move |sock| client_loop(sock, st, can_act, local))
 }
 
 fn set_clients(st: &Shared, delta: isize) {
@@ -313,7 +335,7 @@ fn set_clients(st: &Shared, delta: isize) {
     let _ = st.tx.send(Msg::StreamdeckClients(n));
 }
 
-async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
+async fn client_loop(mut sock: WebSocket, st: Arc<Shared>, can_act: bool, local: bool) {
     let mut rx = st.events.subscribe();
     let first = st.snapshot.read_ok().clone();
     if !first.is_empty() && sock.send(Message::Text(first)).await.is_err() {
@@ -329,7 +351,7 @@ async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
                         let Ok(v) = serde_json::from_str::<Value>(&t) else { continue };
                         match v["type"].as_str() {
                             Some("hello") => {
-                                if v["client"] == "streamdeck" && !is_streamdeck {
+                                if local && v["client"] == "streamdeck" && !is_streamdeck {
                                     is_streamdeck = true;
                                     set_clients(&st, 1);
                                 }
@@ -341,6 +363,7 @@ async fn client_loop(mut sock: WebSocket, st: Arc<Shared>) {
                                     o.insert("source".into(), s.clone());
                                 }
                                 let reply = match parse_action(&st, body) {
+                                    Ok(_) if !can_act => json!({ "type": "action_result", "id": id, "ok": false, "error": "Nur-Ansicht-Zugang: Aktionen sind nicht erlaubt" }),
                                     Ok((action, source)) => {
                                         let _ = st.tx.send(Msg::Action { action, source, reply: None });
                                         json!({ "type": "action_result", "id": id, "ok": true, "error": null })
@@ -392,7 +415,7 @@ async fn static_files(uri: axum::http::Uri) -> Response {
     Response::builder().header(header::CONTENT_TYPE, mime.as_ref()).header(header::CACHE_CONTROL, "no-cache").body(Body::from(file.data.into_owned())).unwrap()
 }
 
-pub fn router(st: Arc<Shared>) -> Router {
+fn routes() -> Router<Arc<Shared>> {
     Router::new()
         .route("/api/version", get(version))
         .route("/api/state", get(state))
@@ -413,24 +436,41 @@ pub fn router(st: Arc<Shared>) -> Router {
         .route("/api/streamdeck/plugin", get(streamdeck_plugin))
         .route("/api/system", get(system))
         .route("/api/system/autostart", post(set_autostart))
+        .route("/api/session", get(api_net::session_get))
+        .route("/api/login", post(api_net::login))
+        .route("/api/logout", post(api_net::logout))
+        .route("/api/network", get(api_net::network_get).put(api_net::network_put))
+        .route("/api/network/password", post(api_net::network_password))
+        .route("/api/network/password/viewer", delete(api_net::network_viewer_delete))
+        .route("/api/network/sessions", delete(api_net::sessions_revoke_all))
+        .route("/api/network/sessions/:short", delete(api_net::session_revoke))
         .route("/api/ws", get(ws_upgrade))
         .fallback(static_files)
-        .layer(middleware::from_fn_with_state(st.clone(), guard))
-        .with_state(st)
 }
 
-/// Blocks: runs the HTTP server on 127.0.0.1:`port`.
+/// The listener on 127.0.0.1: token / same-origin rules, never a login.
+pub fn router(st: Arc<Shared>) -> Router {
+    routes().layer(middleware::from_fn(api_net::security_headers)).layer(middleware::from_fn_with_state(st.clone(), guard)).with_state(st)
+}
+
+/// A listener on a private LAN address: login, roles, Host/Origin/CSRF checks (see netsec.rs).
+pub fn lan_router(st: Arc<Shared>, port: u16) -> Router {
+    let ls = api_net::LanState { st: st.clone(), port };
+    routes().layer(middleware::from_fn(api_net::security_headers)).layer(middleware::from_fn_with_state(ls, api_net::lan_guard)).with_state(st)
+}
+
+/// Blocks: runs the HTTP server on 127.0.0.1:`port` and keeps the optional network listeners.
 pub fn serve(st: Arc<Shared>, port: u16) -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     rt.block_on(async move {
         let addr = SocketAddr::from(([127, 0, 0, 1], port));
         let listener = tokio::net::TcpListener::bind(addr).await?;
         st.add_log(LogLevel::Info, format!("Weboberfläche und API: http://127.0.0.1:{port}/"));
-        axum::serve(listener, router(st)).await?;
+        tokio::spawn(crate::lan::manage(st.clone()));
+        axum::serve(listener, router(st).into_make_service_with_connect_info::<SocketAddr>()).await?;
         Ok(())
     })
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

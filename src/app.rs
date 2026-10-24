@@ -68,6 +68,9 @@ pub struct Shared {
     pub goxlr_resets: AtomicU64,
     pub device_applies: AtomicU64,
     pub levelsim: Mutex<crate::levelsim::LevelSimStatus>,
+    pub lan: Mutex<crate::lan::LanStatus>,
+    pub sessions: Mutex<crate::netsec::SessionStore>,
+    pub login_guard: Mutex<crate::netsec::LoginGuard>,
 }
 
 impl Shared {
@@ -342,6 +345,9 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         goxlr_resets: AtomicU64::new(0),
         device_applies: AtomicU64::new(0),
         levelsim: Mutex::new(Default::default()),
+        lan: Mutex::new(Default::default()),
+        sessions: Mutex::new(Default::default()),
+        login_guard: Mutex::new(Default::default()),
     });
     install_panic_hook(shared.clone());
     shared.add_log(LogLevel::Info, format!("goxlr-bridge {} gestartet, Konfiguration {}", env!("CARGO_PKG_VERSION"), store.path.display()));
@@ -396,6 +402,40 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     tray::run(shared, port) // blocks on the main thread until "Beenden"
 }
 
+/// `serve-only`: development helper. API, web UI and network access only, no device, no tray, no
+/// pipe, no single-instance lock. Needs `--config` (its own directory) so that it never touches the
+/// real configuration or competes with a running bridge for the GoXLR.
+pub fn serve_only(explicit_cfg: Option<PathBuf>) -> Result<()> {
+    let Some(dir) = explicit_cfg else { anyhow::bail!("serve-only braucht --config <Ordner> (eigenes Verzeichnis, nicht das echte)") };
+    let dir = crate::config::data_dir(Some(dir))?;
+    let (store, cfg) = ConfigStore::open(&dir)?;
+    let (tx, _rx) = mpsc::channel::<Msg>();
+    let (events, _) = tokio::sync::broadcast::channel::<String>(256);
+    let shared = Arc::new(Shared {
+        store: store.clone(),
+        dir: dir.clone(),
+        config: RwLock::new(cfg.clone()),
+        snapshot: RwLock::new(String::new()),
+        logs: Mutex::new(VecDeque::new()),
+        events,
+        tx,
+        streamdeck_clients: AtomicUsize::new(0),
+        link_state: AtomicU8::new(0),
+        beats: Bus::new(mpsc::channel::<Msg>().0).beats.clone(),
+        logfile: Mutex::new(LogFile::open(&dir)),
+        goxlr_connected: AtomicBool::new(false),
+        goxlr_resets: AtomicU64::new(0),
+        device_applies: AtomicU64::new(0),
+        levelsim: Mutex::new(Default::default()),
+        lan: Mutex::new(Default::default()),
+        sessions: Mutex::new(Default::default()),
+        login_guard: Mutex::new(Default::default()),
+    });
+    shared.add_log(LogLevel::Info, format!("serve-only (ohne Gerät), Konfiguration {}", store.path.display()));
+    println!("serve-only: http://127.0.0.1:{}/ (Strg+C beendet)", cfg.api.port);
+    let _keep = _rx;
+    api::serve(shared, cfg.api.port)
+}
 /// Runs `f` once, or up to 15 times (1 s apart) when `retry` is set.
 fn retry_if<T>(retry: bool, mut f: impl FnMut() -> Result<T>) -> Result<T> {
     let attempts = if retry { 15 } else { 1 };

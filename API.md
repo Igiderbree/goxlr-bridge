@@ -198,3 +198,36 @@ Client → Server:
 {"type":"action","id":"<client-id>","action":{"type":"group.select","id":"g1"},"source":"streamdeck"}
 ```
 Jede `action`-Nachricht wird mit `action_result` und derselben `id` beantwortet (`ok:false` mit `error` bei ungültiger Action). Ping/Pong-Frames werden beantwortet. Bei Verbindungsabbruch verbindet sich der Client mit Backoff neu.
+
+
+## Netzwerkzugriff (optional, Standard: aus)
+
+Die Weboberfläche kann zusätzlich im Heimnetz erreichbar sein. Lokal (`127.0.0.1:api.port`) ändert sich nichts: kein Login, Token/Same-Origin-Regeln wie oben.
+
+**Listener.** Nur wenn `network.enabled` und ein Administrator-Passwort gesetzt ist, bindet die Bridge je eine Adresse an **private IPv4-Adressen** (10/8, 172.16/12, 192.168/16) aktiver Adapter, Port `network.port` (Standard 47801). Nie `0.0.0.0`. Die Adressen werden alle 5 s neu erkannt. Die Windows-Firewall wird **nicht** verändert; `GET /api/network` liefert die Befehle (`firewall.enable` / `firewall.disable`: Regel nur Profil „Privat“, nur dieser Port, nur diese .exe).
+
+**Regeln pro Anfrage (Netz-Listener).**
+- `Host` muss eine eigene private IP (mit Netz-Port), ein in `network.hosts` eingetragener Name oder der mDNS-Name (`<mdns_name>.local`) sein, sonst 403.
+- Ohne Sitzung sind nur die UI-Dateien, `GET /api/session` und `POST /api/login` erreichbar (sonst 401). Das Stream-Deck-Token gilt hier **nicht**.
+- Schreibende Anfragen und der WebSocket brauchen `Origin == http://<Host>`; schreibende zusätzlich `X-CSRF-Token` = `csrf` aus Login/`/api/session` (sonst 403).
+- Rollen: `admin` (alles Erlaubte) und `viewer` („nur ansehen“: lesen + WebSocket-Zustand, keine Aktionen, keine Änderungen).
+- **Nur lokal** (aus dem Netz immer 403, auch als Admin): `/api/network*`, `/api/system*`, `/api/streamdeck*`, `/api/backups*`, `/api/led/probe`, `/api/levelsim*`, Autostart. Unbekannte Pfade sind ebenfalls gesperrt (Default-Deny).
+- `PUT /api/config` behält immer den Abschnitt `network` (Hashes nur über die Passwort-Endpunkte); aus dem Netz zusätzlich `api`. Config-GET/Export zeigen Hashes als `"***"`.
+
+**Sitzung.** Cookie `gxb_session` (HttpOnly, SameSite=Strict, Path=/; kein `Secure`, da reines HTTP). Inaktivitäts-Ablauf `session_hours` (Standard 12), absolut 7 Tage. Sitzungen liegen nur im Speicher: ein Neustart der Bridge beendet alle.
+
+**Sperre.** 5 Fehlversuche je Client-IP in 10 min → 15 min Sperre (429 + `Retry-After`); 40 Fehlversuche insgesamt → 5 min globale Sperre. Fehlversuche kosten ~400 ms und werden im Log vermerkt.
+
+| Endpunkt | Wo | Beschreibung |
+|---|---|---|
+| `GET /api/session` | beide | `{authenticated, role?, local, csrf?}` |
+| `POST /api/login` `{password}` | Netz | Setzt Cookie; `{ok, role, csrf}`; 401 falsch, 429 gesperrt |
+| `POST /api/logout` | Netz | Beendet die eigene Sitzung, löscht das Cookie |
+| `GET /api/network` | lokal | Status: `enabled, port, hosts, mdns, mdns_name, session_hours, password_set, viewer_password_set, addresses[{ip,adapter,url}], listening[], errors[], mdns_active, urls[], sessions[], firewall{enable[],disable[]}, exe` |
+| `PUT /api/network` | lokal | Teilweise: `enabled, port, hosts, mdns, mdns_name, session_hours`. Einschalten nur mit gesetztem Passwort (422); Ausschalten beendet alle Sitzungen |
+| `POST /api/network/password` `{role: admin\|viewer, password}` | lokal | Mindestens 10 Zeichen, Argon2-Hash; Rollen müssen verschiedene Passwörter haben; beendet Sitzungen dieser Rolle |
+| `DELETE /api/network/password/viewer` | lokal | Entfernt den Nur-Ansicht-Zugang |
+| `DELETE /api/network/sessions` | lokal | Alle Sitzungen widerrufen |
+| `DELETE /api/network/sessions/:short` | lokal | Eine Sitzung widerrufen (`short` aus der Liste) |
+
+Alle Antworten tragen `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` und eine strikte CSP; `/api/*` zusätzlich `Cache-Control: no-store`.

@@ -67,6 +67,11 @@ pub fn parse(text: &str) -> Result<Config> {
 pub fn masked(c: &Config) -> Config {
     let mut c = c.clone();
     c.api.token = MASK.into();
+    for h in [&mut c.network.password_hash, &mut c.network.viewer_hash] {
+        if !h.is_empty() {
+            *h = MASK.into();
+        }
+    }
     c
 }
 

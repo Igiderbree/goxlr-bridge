@@ -2,7 +2,7 @@ import { useState } from 'preact/hooks';
 import { api, errorLines, type Conn, type LogEntry, type MonitorMode, type MonitoringState, type SlotState } from '../api';
 import { FaderLedBar } from '../components/FaderLedBar';
 import { Meter, PageHeader, Status } from '../components/ui';
-import { notify, useStore, working } from '../store';
+import { notify, useStore, working, writable } from '../store';
 
 function FaderCard({ slot }: { slot: SlotState }) {
   const empty = slot.target === null;
@@ -32,7 +32,7 @@ const MODES: { id: MonitorMode; label: string }[] = [
   { id: 'direct', label: 'Direct' },
 ];
 
-function MonitoringPanel({ mon, wavelink }: { mon: MonitoringState | undefined; wavelink: Conn }) {
+function MonitoringPanel({ mon, wavelink, canWrite }: { mon: MonitoringState | undefined; wavelink: Conn; canWrite: boolean }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string[]>([]);
 
@@ -63,7 +63,7 @@ function MonitoringPanel({ mon, wavelink }: { mon: MonitoringState | undefined; 
       <h2>Monitoring</h2>
       <div class="row" role="group" aria-label="Monitoring-Modus">
         {MODES.map((m) => (
-          <button key={m.id} type="button" class={mon.mode === m.id ? 'primary' : undefined} aria-pressed={mon.mode === m.id} disabled={busy || unset} onClick={() => mon.mode !== m.id && void setMode(m.id)}>
+          <button key={m.id} type="button" class={mon.mode === m.id ? 'primary' : undefined} aria-pressed={mon.mode === m.id} disabled={busy || unset || !canWrite} onClick={() => mon.mode !== m.id && void setMode(m.id)}>
             {m.label}
           </button>
         ))}
@@ -103,14 +103,14 @@ const fmtTime = (t: string) => {
   return Number.isNaN(d.getTime()) ? t : d.toLocaleTimeString('de-DE');
 };
 
-function Warnings({ logs }: { logs: LogEntry[] }) {
+function Warnings({ logs, local }: { logs: LogEntry[]; local: boolean }) {
   const items = logs.filter((l) => l.level === 'warn' || l.level === 'error').slice(-5).reverse();
   return (
     <section class="panel">
       <div class="row">
         <h2 style={{ margin: 0 }}>Letzte Warnungen</h2>
         <span class="spacer" />
-        <a href="#/system">Log auf der Seite System</a>
+        {local && <a href="#/system">Log auf der Seite System</a>}
       </div>
       {items.length === 0 ? (
         <p class="muted" style={{ marginTop: '8px' }}>Keine Warnungen</p>
@@ -133,6 +133,7 @@ export function OverviewView() {
   const s = useStore();
   const snap = s.snapshot;
   const cfg = working(s);
+  const canWrite = writable(s);
   const conn = (c: Conn | undefined) => <Status state={c ?? 'disconnected'} />;
 
   async function selectGroup(id: string) {
@@ -175,7 +176,7 @@ export function OverviewView() {
                 <p class="muted">GoXLR nicht verbunden.</p>
               )}
             </section>
-            <MonitoringPanel mon={snap.monitoring} wavelink={snap.connections.wavelink} />
+            <MonitoringPanel mon={snap.monitoring} wavelink={snap.connections.wavelink} canWrite={canWrite} />
           </div>
           <section class="panel">
             <div class="row">
@@ -183,7 +184,7 @@ export function OverviewView() {
               <span class="spacer" />
               <label class="row" style={{ gap: '8px' }}>
                 <span class="field-label">Aktive Gruppe</span>
-                <select value={snap.active_group} style={{ width: '200px' }} onChange={(e) => void selectGroup((e.target as HTMLSelectElement).value)}>
+                <select value={snap.active_group} class="group-select" disabled={!canWrite} onChange={(e) => void selectGroup((e.target as HTMLSelectElement).value)}>
                   {(cfg?.groups ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
                   {!(cfg?.groups ?? []).some((g) => g.id === snap.active_group) && <option value={snap.active_group}>{snap.active_group}</option>}
                 </select>
@@ -192,7 +193,7 @@ export function OverviewView() {
             <div class="faders" style={{ marginTop: '12px' }}>{snap.slots.map((sl) => <FaderCard key={sl.index} slot={sl} />)}</div>
             <p class="hint" style={{ marginTop: '8px' }}>Links die LED-Leiste, wie sie am Gerät geschrieben ist, rechts die Faderposition. Der Wert darunter ist der Pegel in Wave Link.</p>
           </section>
-          <Warnings logs={s.logs} />
+          <Warnings logs={s.logs} local={!!s.session?.local} />
           <section class="panel">
             <h2>Gedrückte Tasten</h2>
             <div class="tags" aria-live="polite">

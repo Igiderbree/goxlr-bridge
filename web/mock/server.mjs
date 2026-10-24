@@ -1,5 +1,8 @@
 // Mock der goxlr-bridge-API (API.md, api_version 1) fuer die Entwicklung der Weboberflaeche.
 // Start: node mock/server.mjs   (Port 47800, nur Loopback)
+// Zugriffsmodus: MOCK_MODE=local|lan-admin|lan-viewer oder im Browser /?mode=lan-viewer (setzt ein Cookie).
+//   lan-*: Anmeldung noetig. Passwort Administrator: geheim12345, Nur Ansicht: ansehen12345,
+//   Passwort "sperre" liefert 429 (Sperrzeit), alles andere 401. Nur-lokal-Pfade liefern 403, Viewer-Schreibzugriffe 403.
 import http from 'node:http';
 import { WebSocketServer } from 'ws';
 import { existsSync, readFileSync } from 'node:fs';
@@ -299,11 +302,149 @@ function masked() {
   return { ...config, api: { ...config.api, token: '***' } };
 }
 
+
+// --- Netzwerkzugriff / Sitzung (Simulation von API.md "Netzwerkzugriff") ---
+const DEFAULT_MODE = process.env.MOCK_MODE || 'local';
+const MODES = ['local', 'lan-admin', 'lan-viewer'];
+const sessions = new Map(); // id -> { role, csrf, ip, created, last }
+const PASSWORDS = { admin: 'geheim12345', viewer: 'ansehen12345' };
+let netCfg = {
+  enabled: false, port: 47801, hosts: [], mdns: true, mdns_name: 'goxlr-bridge', session_hours: 12,
+  password_set: false, viewer_password_set: false,
+};
+const FAKE_ADDRS = [{ ip: '192.168.178.23', adapter: 'Ethernet' }, { ip: '10.0.0.5', adapter: 'WLAN' }];
+const cookies = (req) => Object.fromEntries((req.headers.cookie || '').split(';').map((c) => c.trim().split('=')).filter((a) => a[0]).map(([k, ...v]) => [k, v.join('=')]));
+function modeOf(req) {
+  const m = cookies(req).mockmode;
+  return MODES.includes(m) ? m : DEFAULT_MODE;
+}
+function sessionOf(req) {
+  const id = cookies(req).gxb_session;
+  return id && sessions.get(id) ? { id, ...sessions.get(id) } : null;
+}
+function networkStatus() {
+  const exe = 'C:\\Users\\mock\\goxlr-bridge\\goxlr-bridge.exe';
+  const urls = FAKE_ADDRS.map((a) => `http://${a.ip}:${netCfg.port}/`);
+  if (netCfg.mdns) urls.push(`http://${netCfg.mdns_name}.local:${netCfg.port}/`);
+  netCfg.hosts.forEach((h) => urls.push(`http://${h}:${netCfg.port}/`));
+  const tcp = 'goxlr-bridge Weboberfläche (Privat)', udp = 'goxlr-bridge mDNS (Privat)';
+  const enable = [`New-NetFirewallRule -DisplayName "${tcp}" -Direction Inbound -Action Allow -Protocol TCP -LocalPort ${netCfg.port} -Program "${exe}" -Profile Private`];
+  const disable = [`Remove-NetFirewallRule -DisplayName "${tcp}"`];
+  if (netCfg.mdns) {
+    enable.push(`New-NetFirewallRule -DisplayName "${udp}" -Direction Inbound -Action Allow -Protocol UDP -LocalPort 5353 -Program "${exe}" -Profile Private`);
+    disable.push(`Remove-NetFirewallRule -DisplayName "${udp}"`);
+  }
+  return {
+    ...netCfg,
+    addresses: FAKE_ADDRS.map((a) => ({ ...a, url: `http://${a.ip}:${netCfg.port}/` })),
+    listening: netCfg.enabled ? FAKE_ADDRS.map((a) => `${a.ip}:${netCfg.port}`) : [],
+    errors: netCfg.enabled && process.env.MOCK_NET_ERROR ? ['10.0.0.5:47801: Adresse wird bereits verwendet'] : [],
+    mdns_active: netCfg.enabled && netCfg.mdns,
+    urls,
+    sessions: [...sessions.entries()].map(([id, s]) => ({ short: id.slice(0, 8), role: s.role, created: new Date(s.created).toISOString(), idle_seconds: Math.round((Date.now() - s.last) / 1000), ip: s.ip, agent: 'Mozilla/5.0 (Mock)' })),
+    firewall: { enable, disable },
+    exe,
+  };
+}
+const LOCAL_ONLY = [/^\/api\/network/, /^\/api\/system/, /^\/api\/streamdeck/, /^\/api\/backups/, /^\/api\/led\/probe/, /^\/api\/levelsim/];
+let failCount = 0;
+
+/** Gibt true zurueck, wenn die Anfrage hier beantwortet wurde. */
+async function netGate(req, res, p, m) {
+  const mode = modeOf(req);
+  const local = mode === 'local';
+  const sess = sessionOf(req);
+  if (m === 'GET' && p === '/api/session') {
+    if (local) return send(res, 200, { authenticated: true, role: 'admin', local: true, csrf: '' }), true;
+    if (!sess) return send(res, 200, { authenticated: false, local: false }), true;
+    return send(res, 200, { authenticated: true, role: sess.role, local: false, csrf: sess.csrf }), true;
+  }
+  if (m === 'POST' && p === '/api/login') {
+    if (local) return send(res, 200, { ok: true, local: true, role: 'admin' }), true;
+    const body = (await readBody(req)) || {};
+    if (body.password === 'sperre') return send(res, 429, { error: 'Zu viele Fehlversuche', retry_after_seconds: 754 }, { 'Retry-After': '754' }), true;
+    await new Promise((r) => setTimeout(r, 400));
+    const want = mode === 'lan-viewer' ? PASSWORDS.viewer : PASSWORDS.admin;
+    if (body.password !== want) { failCount++; return send(res, 401, { error: 'Passwort falsch' }), true; }
+    const id = Math.random().toString(16).slice(2).padEnd(16, '0') + Date.now().toString(16);
+    const role = mode === 'lan-viewer' ? 'viewer' : 'admin';
+    const csrf = Math.random().toString(36).slice(2);
+    sessions.set(id, { role, csrf, ip: req.socket.remoteAddress || '127.0.0.1', created: Date.now(), last: Date.now() });
+    return send(res, 200, { ok: true, role, csrf }, { 'Set-Cookie': `gxb_session=${id}; HttpOnly; SameSite=Strict; Path=/` }), true;
+  }
+  if (local) return false;
+  // Netz-Modus: UI-Dateien frei, alles andere nur mit Sitzung
+  if (!p.startsWith('/api/')) return false;
+  if (!sess) return send(res, 401, { error: 'Anmeldung erforderlich' }), true;
+  sess.last = Date.now(); sessions.get(sess.id).last = Date.now();
+  if (m === 'POST' && p === '/api/logout') { sessions.delete(sess.id); return send(res, 200, { ok: true }, { 'Set-Cookie': 'gxb_session=; Max-Age=0; Path=/' }), true; }
+  if (LOCAL_ONLY.some((r) => r.test(p))) return send(res, 403, { error: 'nur lokal' }), true;
+  if (m !== 'GET') {
+    if (req.headers['x-csrf-token'] !== sess.csrf) return send(res, 403, { error: 'CSRF-Token fehlt oder ist ungültig' }), true;
+    if (sess.role === 'viewer') return send(res, 403, { error: 'Nur Ansicht: keine Änderungen erlaubt' }), true;
+  }
+  return false;
+}
+
+async function netRoutes(req, res, p, m) {
+  if (!p.startsWith('/api/network')) return false;
+  if (m === 'GET' && p === '/api/network') return send(res, 200, networkStatus()), true;
+  if (m === 'PUT' && p === '/api/network') {
+    const b = (await readBody(req)) || {};
+    const next = { ...netCfg };
+    for (const k of ['enabled', 'port', 'hosts', 'mdns', 'mdns_name', 'session_hours']) if (k in b) next[k] = b[k];
+    const e = [];
+    if (next.enabled && !next.password_set) e.push('network.enabled: erst ein Administrator-Passwort setzen');
+    if (!(next.port >= 1024 && next.port <= 65535)) e.push('network.port: 1024..65535 erwartet');
+    if (next.port === PORT) e.push('network.port: darf nicht der lokale API-Port sein');
+    if (!(next.session_hours >= 1 && next.session_hours <= 168)) e.push('network.session_hours: 1..168 erwartet');
+    if (next.mdns && !/^[a-z0-9-]{1,63}$/.test(String(next.mdns_name).toLowerCase())) e.push('network.mdns_name: nur Buchstaben, Ziffern und Bindestrich');
+    if (e.length) return send(res, 422, { errors: e }), true;
+    if (netCfg.enabled && !next.enabled) sessions.clear();
+    next.hosts = (next.hosts || []).map((h) => String(h).trim().toLowerCase()).filter(Boolean);
+    netCfg = next;
+    return send(res, 200, { ok: true }), true;
+  }
+  if (m === 'POST' && p === '/api/network/password') {
+    const b = (await readBody(req)) || {};
+    const role = b.role;
+    if (role !== 'admin' && role !== 'viewer') return send(res, 422, { errors: ['role muss admin oder viewer sein'] }), true;
+    if ([...(b.password || '')].length < 10) return send(res, 422, { errors: ['Das Passwort braucht mindestens 10 Zeichen'] }), true;
+    if (role === 'viewer' && !netCfg.password_set) return send(res, 422, { errors: ['Zuerst das Administrator-Passwort setzen'] }), true;
+    const other = role === 'admin' ? (netCfg.viewer_password_set ? PASSWORDS.viewer : null) : PASSWORDS.admin;
+    if (b.password === other) return send(res, 422, { errors: ['Administrator- und Nur-Ansicht-Passwort müssen verschieden sein'] }), true;
+    PASSWORDS[role] = b.password;
+    if (role === 'admin') netCfg.password_set = true; else netCfg.viewer_password_set = true;
+    for (const [id, s] of sessions) if (s.role === role) sessions.delete(id);
+    return send(res, 200, { ok: true }), true;
+  }
+  if (m === 'DELETE' && p === '/api/network/password/viewer') {
+    netCfg.viewer_password_set = false;
+    for (const [id, s] of sessions) if (s.role === 'viewer') sessions.delete(id);
+    return send(res, 200, { ok: true }), true;
+  }
+  if (m === 'DELETE' && p === '/api/network/sessions') { const n = sessions.size; sessions.clear(); return send(res, 200, { ok: true, revoked: n }), true; }
+  const r = p.match(/^\/api\/network\/sessions\/([^/]+)$/);
+  if (m === 'DELETE' && r) {
+    const id = [...sessions.keys()].find((k) => k.startsWith(r[1]));
+    if (!id) return send(res, 404, { error: 'Sitzung nicht gefunden' }), true;
+    sessions.delete(id);
+    return send(res, 200, { ok: true }), true;
+  }
+  return false;
+}
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
   const m = req.method;
   try {
+    const qm = url.searchParams.get('mode');
+    if (m === 'GET' && !p.startsWith('/api/') && MODES.includes(qm)) {
+      res.writeHead(302, { Location: p, 'Set-Cookie': `mockmode=${qm}; Path=/` });
+      return res.end();
+    }
+    if (await netGate(req, res, p, m)) return;
+    if (await netRoutes(req, res, p, m)) return;
     if (m === 'GET' && p === '/api/version') return send(res, 200, { name: 'goxlr-bridge', version: '0.1.0-mock', api_version: 1, schema_version: 1 });
     if (m === 'GET' && p === '/api/state') return send(res, 200, snapshot());
     if (m === 'GET' && p === '/api/matrix') return send(res, 200, matrix);
@@ -382,9 +523,13 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const wss = new WebSocketServer({ server, path: '/api/ws' });
-wss.on('connection', (ws) => {
-  const c = { ws, sd: false };
+const wss = new WebSocketServer({
+  server,
+  path: '/api/ws',
+  verifyClient: (info) => modeOf(info.req) === 'local' || !!sessionOf(info.req),
+});
+wss.on('connection', (ws, req) => {
+  const c = { ws, sd: false, viewer: modeOf(req) === 'lan-viewer' };
   clients.add(c);
   ws.send(JSON.stringify({ type: 'state', data: snapshot() }));
   ws.on('message', (raw) => {
@@ -392,6 +537,7 @@ wss.on('connection', (ws) => {
     if (msg.type === 'hello' && msg.client === 'streamdeck') c.sd = true;
     if (msg.type === 'action') {
       let ok = true, error = null;
+      if (c.viewer) { ws.send(JSON.stringify({ type: 'action_result', id: msg.id, ok: false, error: 'Nur Ansicht' })); return; }
       try { runAction(msg.action); } catch (e) { ok = false; error = e.message; }
       ws.send(JSON.stringify({ type: 'action_result', id: msg.id, ok, error }));
     }

@@ -1,10 +1,10 @@
 import { useState } from 'preact/hooks';
 import type { Group, GroupKind, Matrix, Slot } from '../api';
-import { ColorField, ErrorList, Field, Loading, PageHeader } from '../components/ui';
+import { ColorField, ErrorList, Field, Loading, Lock, PageHeader } from '../components/ui';
 import { confirmDialog } from '../components/Dialog';
 import { CurveEditor } from '../components/CurveEditor';
 import { moveItem, newGroup, nextGroupId, round, slotLevel, validateGroup } from '../logic';
-import { edit, useStore, working } from '../store';
+import { edit, useStore, working, writable } from '../store';
 
 const KIND_LABEL: Record<GroupKind, string> = { mix: 'Mix (Spalte)', channel: 'Kanal (Zeile)', free: 'Frei' };
 const EMPTY: Matrix = { channels: [], mixes: [] };
@@ -25,6 +25,7 @@ function TargetSelect(props: { label: string; value: string | null; options: { i
 export function GroupsView() {
   const s = useStore();
   const cfg = working(s);
+  const canWrite = writable(s);
   const matrix = s.snapshot?.matrix ?? EMPTY;
   const [selId, setSelId] = useState<string | null>(null);
   const [slotIdx, setSlotIdx] = useState(0);
@@ -94,7 +95,7 @@ export function GroupsView() {
     <>
       <PageHeader title="Fadergruppen">
         <div class="row">
-          <button type="button" onClick={add}>Neue Gruppe</button>
+          {canWrite && <button type="button" onClick={add}>Neue Gruppe</button>}
         </div>
       </PageHeader>
       {s.snapshot === null && <p class="hint">Wave-Link-Matrix noch nicht geladen: Ziel-Auswahl ist leer, bis die Bridge verbunden ist.</p>}
@@ -114,6 +115,7 @@ export function GroupsView() {
         </ul>
         {group && (
           <div>
+            <Lock locked={!canWrite}>
             <section class="panel">
               <div class="row" style={{ marginBottom: '8px' }}>
                 <h2 style={{ margin: 0 }} class="spacer">Gruppe</h2>
@@ -157,6 +159,7 @@ export function GroupsView() {
                 {group.kind === 'free' && 'Jeder Slot hat Kanal und Mix; nur Kanal = Kanal-Master, nur Mix = Mix-Master.'}
               </p>
             </section>
+            </Lock>
 
             <section class="panel">
               <div class="row" style={{ marginBottom: '8px' }}>
@@ -182,6 +185,7 @@ export function GroupsView() {
             </section>
 
             {slot && (
+              <Lock locked={!canWrite}>
               <section class="panel">
                 <h2>Slot {slotIdx + 1}</h2>
                 <div class="form-grid">
@@ -200,6 +204,7 @@ export function GroupsView() {
                 </div>
                 <CurveEditor curve={slot.curve} onChange={(c) => updSlot(slotIdx, (x) => { x.curve = c; })} />
               </section>
+              </Lock>
             )}
             <ErrorList lines={errs} title="Diese Gruppe ist noch nicht gültig" />
           </div>

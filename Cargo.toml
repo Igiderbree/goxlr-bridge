@@ -14,6 +14,8 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"
 axum = { version = "0.7", features = ["ws"] }
 rust-embed = "8"
 mime_guess = "2"
+argon2 = "0.5"
+mdns-sd = "0.11"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 
 [dependencies.windows-sys]
@@ -28,6 +30,9 @@ features = [
     "Win32_System_IO",
     "Win32_Storage_FileSystem",
     "Win32_Security_Cryptography",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",
@@ -48,3 +53,9 @@ features = [
     "Win32_System_Variant",
     "Win32_Media_Audio_Endpoints",
 ]
+
+# password hashing is slow without optimisation: keep it fast in debug builds (tests, development)
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3

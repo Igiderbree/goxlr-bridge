@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'preact/hooks';
 import { ConfirmHost } from './components/Dialog';
-import { ErrorList, Status } from './components/ui';
-import { discardDraft, dismissExternalChange, dismissNotice, isDirty, loadConfig, saveDraft, start, useStore } from './store';
+import { LoginView } from './components/Login';
+import { ErrorList, LocalOnly, Lock, Status, ViewOnlyNotice } from './components/ui';
+import { isNetSession, isViewer, routeAllowed, visibleRoutes } from './access';
+import { discardDraft, dismissExternalChange, dismissNotice, isDirty, loadConfig, saveDraft, logout, start, useStore } from './store';
 import { ButtonsView } from './views/Buttons';
 import { DeviceView } from './views/Device';
 import { DisplayView } from './views/Display';
@@ -11,13 +13,13 @@ import { StreamDeckView } from './views/StreamDeck';
 import { SystemView } from './views/System';
 
 const ROUTES = [
-  { id: 'uebersicht', label: 'Übersicht', view: OverviewView },
-  { id: 'fadergruppen', label: 'Fadergruppen', view: GroupsView },
-  { id: 'tasten', label: 'Tasten & Encoder', view: ButtonsView },
-  { id: 'geraet', label: 'Gerät', view: DeviceView },
-  { id: 'licht', label: 'Licht & Anzeige', view: DisplayView },
-  { id: 'streamdeck', label: 'Stream Deck', view: StreamDeckView },
-  { id: 'system', label: 'System', view: SystemView },
+  { id: 'uebersicht', label: 'Übersicht', short: 'Übersicht', selfLock: true, view: OverviewView },
+  { id: 'fadergruppen', label: 'Fadergruppen', short: 'Gruppen', selfLock: true, view: GroupsView },
+  { id: 'tasten', label: 'Tasten & Encoder', short: 'Tasten', view: ButtonsView },
+  { id: 'geraet', label: 'Gerät', short: 'Gerät', view: DeviceView },
+  { id: 'licht', label: 'Licht & Anzeige', short: 'Licht', view: DisplayView },
+  { id: 'streamdeck', label: 'Stream Deck', short: 'Deck', view: StreamDeckView },
+  { id: 'system', label: 'System', short: 'System', view: SystemView },
 ] as const;
 
 function currentRoute(): string {
@@ -36,7 +38,16 @@ export function App() {
     return () => window.removeEventListener('hashchange', on);
   }, []);
 
+  if (!s.session) {
+    return <div class="login"><p class="muted" role="status">{s.sessionError ? `${s.sessionError}. Verbindung wird erneut versucht …` : 'Lade …'}</p></div>;
+  }
+  if (!s.session.local && !s.session.authenticated) return <LoginView />;
+
+  const viewer = isViewer(s.session);
+  const net = isNetSession(s.session);
+  const routes = visibleRoutes(ROUTES, s.session);
   const active = ROUTES.find((r) => r.id === route) ?? ROUTES[0];
+  const allowed = routeAllowed(active.id, s.session);
   const View = active.view;
   const dirty = isDirty(s);
   const unreachable = s.ws === 'closed' || (s.ws === 'connecting' && s.everConnected);
@@ -47,10 +58,11 @@ export function App() {
       <nav class="sidebar" aria-label="Hauptnavigation">
         <div class="brand">GoXLR Bridge</div>
         <ul>
-          {ROUTES.map((r) => (
+          {routes.map((r) => (
             <li key={r.id}>
               <a href={`#/${r.id}`} aria-current={r.id === route ? 'page' : undefined}>
-                {r.label}
+                <span class="nav-long">{r.label}</span>
+                <span class="nav-short">{r.short}</span>
                 {r.id === 'fadergruppen' && dirty && <span class="dirty-mark" title="Ungespeicherte Änderungen"> *</span>}
               </a>
             </li>
@@ -58,9 +70,16 @@ export function App() {
         </ul>
         <div class="sidebar-foot">
           <Status state={wsConn} label={s.ws === 'open' ? 'Bridge verbunden' : s.ws === 'connecting' ? 'Bridge: verbindet …' : 'Bridge nicht erreichbar'} />
+          {net && (
+            <div class="session-line">
+              <span class="muted">{viewer ? 'Nur ansehen' : 'Administrator'}</span>
+              <button type="button" class="small" onClick={() => void logout()}>Abmelden</button>
+            </div>
+          )}
         </div>
       </nav>
       <main class="main">
+        {viewer && <ViewOnlyNotice />}
         {unreachable && (
           <div class="alert alert-warn" role="status">
             <strong>Bridge nicht erreichbar.</strong> Die Anzeige zeigt den letzten bekannten Stand. Die Verbindung wird automatisch erneut aufgebaut.
@@ -76,8 +95,13 @@ export function App() {
           </div>
         )}
         {s.configError && s.ws === 'open' && !s.config && <ErrorList lines={[s.configError]} title="Konfiguration konnte nicht geladen werden" />}
-        <View key={active.id} />
-        {dirty && (
+        {allowed ? (
+          // Ansichten bleiben lesbar; Eingaben sind bei „Nur ansehen“ gesperrt (Auswahl-Elemente einzelner Ansichten liegen bewusst außerhalb).
+          <Lock locked={viewer && !('selfLock' in active)}><View key={active.id} /></Lock>
+        ) : (
+          <LocalOnly title={active.label} />
+        )}
+        {dirty && !viewer && (
           <div class="savebar" role="region" aria-label="Ungespeicherte Änderungen">
             <div class="savebar-main">
               <span>Ungespeicherte Änderungen</span>

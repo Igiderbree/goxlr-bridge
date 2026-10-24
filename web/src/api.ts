@@ -1,4 +1,5 @@
 // Alle Typen und Aufrufe der lokalen API (siehe API.md, api_version 1).
+import { requestHeaders, type NetworkSession, type Session } from './access';
 
 export type Color = string;
 export type Conn = 'connected' | 'connecting' | 'disconnected';
@@ -236,19 +237,28 @@ export const VOLUME_KEYS = ['headphones'] as const;
 export class ApiError extends Error {
   status: number;
   errors: string[];
-  constructor(status: number, message: string, errors: string[] = []) {
+  retryAfter: number | null;
+  constructor(status: number, message: string, errors: string[] = [], retryAfter: number | null = null) {
     super(message);
     this.status = status;
     this.errors = errors;
+    this.retryAfter = retryAfter;
   }
 }
+
+/** CSRF-Token der Netz-Sitzung (leer lokal); wird bei schreibenden Anfragen mitgesendet. */
+let csrfToken: string | null = null;
+export const setCsrf = (t: string | null) => { csrfToken = t || null; };
+/** Wird bei 401 einer API-Antwort aufgerufen (Sitzung abgelaufen), außer beim Login selbst. */
+let onUnauthorized: (() => void) | null = null;
+export const setUnauthorizedHandler = (f: (() => void) | null) => { onUnauthorized = f; };
 
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   let res: Response;
   try {
     res = await fetch(path, {
       method,
-      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      headers: requestHeaders(method, body !== undefined, csrfToken),
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
   } catch {
@@ -264,9 +274,12 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
     }
   }
   if (!res.ok) {
-    const j = (json ?? {}) as { error?: string; errors?: string[] };
+    const j = (json ?? {}) as { error?: string; errors?: string[]; retry_after_seconds?: number };
     const errors = Array.isArray(j.errors) ? j.errors : [];
-    throw new ApiError(res.status, j.error ?? errors[0] ?? `Fehler ${res.status}`, errors);
+    const header = Number(res.headers.get('Retry-After'));
+    const retry = typeof j.retry_after_seconds === 'number' ? j.retry_after_seconds : header > 0 ? header : null;
+    if (res.status === 401 && path !== '/api/login' && path !== '/api/session') onUnauthorized?.();
+    throw new ApiError(res.status, j.error ?? errors[0] ?? `Fehler ${res.status}`, errors, retry);
   }
   return json as T;
 }
@@ -288,7 +301,38 @@ export const api = {
   ledTest: (slot: number, led: FaderLed, sweep: boolean) => request<{ ok: boolean }>('POST', '/api/led/test', { slot, led, sweep }),
   ledTestStop: () => request<{ ok: boolean }>('DELETE', '/api/led/test'),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),
+  session: () => request<Session>('GET', '/api/session'),
+  login: (password: string) => request<{ ok: boolean; role: Role; csrf: string }>('POST', '/api/login', { password }),
+  logout: () => request<unknown>('POST', '/api/logout'),
+  network: () => request<NetworkStatus>('GET', '/api/network'),
+  putNetwork: (p: Partial<NetworkSettings>) => request<unknown>('PUT', '/api/network', p),
+  setPassword: (role: Role, password: string) => request<unknown>('POST', '/api/network/password', { role, password }),
+  removeViewerPassword: () => request<unknown>('DELETE', '/api/network/password/viewer'),
+  revokeSessions: () => request<unknown>('DELETE', '/api/network/sessions'),
+  revokeSession: (short: string) => request<unknown>('DELETE', `/api/network/sessions/${encodeURIComponent(short)}`),
 };
+
+export type Role = 'admin' | 'viewer';
+export interface NetworkSettings {
+  enabled: boolean;
+  port: number;
+  hosts: string[];
+  mdns: boolean;
+  mdns_name: string;
+  session_hours: number;
+}
+export interface NetworkStatus extends NetworkSettings {
+  password_set: boolean;
+  viewer_password_set: boolean;
+  addresses: { ip: string; adapter: string; url: string }[];
+  listening: string[];
+  errors: string[];
+  mdns_active: boolean;
+  urls: string[];
+  sessions: NetworkSession[];
+  firewall: { enable: string[]; disable: string[] };
+  exe: string;
+}
 
 export const EXPORT_URL = '/api/config/export';
 export const PLUGIN_URL = '/api/streamdeck/plugin';

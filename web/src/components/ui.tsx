@@ -93,3 +93,31 @@ export function actionSummary(a: { type: string; [k: string]: unknown } | undefi
     .map(([k, v]) => (k === 'slot' ? `Slot ${Number(v) + 1}` : typeof v === 'boolean' ? (v ? 'ja' : 'nein') : String(v)));
   return params.length ? `${base} (${params.join(', ')})` : base;
 }
+
+/** Sperrt alle Bedienelemente darin (Rolle „Nur Ansicht“). Bleibt ohne Sperre unsichtbar im Layout. */
+export function Lock(props: { locked: boolean; children: ComponentChildren }) {
+  return <fieldset class="lock" disabled={props.locked}>{props.children}</fieldset>;
+}
+
+/** Hinweisband für die Rolle „Nur Ansicht“. */
+export function ViewOnlyNotice() {
+  return (
+    <div class="alert alert-info" role="status">
+      <strong>Nur ansehen.</strong> Mit diesem Zugang lässt sich der Zustand einsehen, aber nichts ändern oder bedienen.
+    </div>
+  );
+}
+
+/** Ersatz für Seiten, die nur am PC verfügbar sind. */
+export function LocalOnly(props: { title: string }) {
+  return (
+    <>
+      <PageHeader title={props.title} />
+      <section class="panel">
+        <h2>Nur am PC verfügbar</h2>
+        <p class="muted">Diese Seite lässt sich nur direkt auf dem Rechner öffnen, auf dem die Bridge läuft, nicht über das Netzwerk.</p>
+        <a class="btn" href="#/uebersicht">Zur Übersicht</a>
+      </section>
+    </>
+  );
+}

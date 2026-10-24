@@ -160,3 +160,17 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - Befund Windows-Standardgerät: `Chat (… GoXLR)` ist Standard. Die Bridge ändert diese Einstellung nie; der Test verweigert sich, bis sie geändert ist.
 - Die API liefert für unbekannte `/api/*`-Pfade jetzt 404 statt der HTML-Seite (aufgefallen, als der neue Endpunkt gegen eine ältere Bridge lief).
 - `levelsim-test` hat ein Zeitfenster von 8 s vor dem Start (Kopfhörer abnehmen) und läuft in der laufenden Bridge, weil nur sie das Gerät besitzt; während des Tests ist die Wave-Link-Kopplung der Fader angehalten (`hold`), Handbewegungen erreichen Wave Link nicht.
+
+
+## D27 Weboberfläche optional im Heimnetz (Runde 3)
+
+- **Eigener Listener je privater IPv4**, eigener Port (`network.port`, 47801), nie `0.0.0.0`; der lokale Listener bleibt unverändert. So kann die Netz-Seite nicht versehentlich die lokalen Token-Regeln erben.
+- **Default-Deny** (`netsec::classify`): neue Endpunkte sind aus dem Netz gesperrt, bis sie ausdrücklich freigegeben werden. Hardware-Experimente, Backups, Autostart, Stream-Deck-Token und alle `/api/network*` sind **nur lokal**, auch für Administratoren.
+- **Passwort** Argon2id (Standardparameter), mindestens 10 Zeichen; zwei Rollen mit verschiedenen Passwörtern. Hashes lassen sich nur über die Passwort-Endpunkte setzen; `PUT /api/config` übernimmt `network` nie aus dem Upload; Config-GET/Export maskieren sie.
+- **Sitzungen** nur im Speicher (Neustart = alle abgemeldet), 256-Bit-ID, getrenntes CSRF-Token, Leerlauf-Ablauf `session_hours`, absolut 7 Tage. Cookie HttpOnly + SameSite=Strict. **Kein `Secure`-Flag, kein TLS**: ein selbstsigniertes Zertifikat würde auf dem Handy nur Warnungen erzeugen und Nutzer ans Wegklicken gewöhnen. Die UI sagt deutlich: reines HTTP, nur im vertrauenswürdigen Heimnetz; von außen nur per VPN.
+- **Sperre** 5 Fehlversuche/10 min je IP → 15 min; 40 insgesamt → 5 min global. Gegen verteilte Versuche und gegen das Ausspähen der Rolle (beide Hashes werden stets geprüft, 400 ms Verzögerung bei Fehlern).
+- **CSRF**: Host-Prüfung, `Origin == http://<Host>` für schreibende Anfragen und WebSocket, zusätzlich `X-CSRF-Token`. Das Stream-Deck-Token gilt nur lokal.
+- **Windows-Firewall** wird nie angefasst; die UI zeigt den PowerShell-Befehl (Profil „Privat“, dieser Port, diese .exe) zum Ausführen als Administrator, ebenso den Befehl zum Entfernen.
+- **mDNS** (`mdns-sd`) optional, nur solange der Zugriff an ist; Name `<mdns_name>.local`, wird in die Host-Liste aufgenommen.
+- **Entwicklungshilfe** `serve-only --config <Datei>`: nur API/UI/Netz ohne Gerät, eigener Ordner und Ports; so ließ sich alles live prüfen, ohne die laufende Bridge zu stören (`tools\lantest.ps1`).
+- Bekannte Grenze: die Reihenfolge „erst nach dem Pegel-Test“ wurde so gelesen, dass die Test-Infrastruktur (Phase A) fertig ist; Phase B (Pegelfolge-Funktion) wartet auf die Beobachtungen und ist unberührt.
