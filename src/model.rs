@@ -1,0 +1,568 @@
+//! Configuration model (schema_version 1), curves, targets and actions. See API.md.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+
+pub const SCHEMA_VERSION: u32 = 1;
+pub const SLOTS: usize = 4;
+pub const DEFAULT_PORT: u16 = 47800;
+
+pub const BUTTON_NAMES: [&str; 24] = crate::protocol::BUTTON_NAMES;
+pub const ENCODER_NAMES: [&str; 4] = crate::protocol::ENCODER_NAMES;
+
+// ---------------------------------------------------------------- curves
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Curve {
+    Linear,
+    Log { k: f32 },
+    Points { points: Vec<[f32; 2]> },
+}
+
+impl Default for Curve {
+    fn default() -> Self {
+        Curve::Linear
+    }
+}
+
+impl Curve {
+    /// Fader position x (0..1) to y (0..1).
+    pub fn apply(&self, x: f32) -> f32 {
+        let x = x.clamp(0.0, 1.0);
+        match self {
+            Curve::Linear => x,
+            Curve::Log { k } => {
+                let k = k.max(0.01);
+                (10f32.powf(k * x) - 1.0) / (10f32.powf(k) - 1.0)
+            }
+            Curve::Points { points } => {
+                for w in points.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if x <= b[0] {
+                        let span = b[0] - a[0];
+                        return if span <= f32::EPSILON { b[1] } else { a[1] + (b[1] - a[1]) * (x - a[0]) / span };
+                    }
+                }
+                points.last().map_or(x, |p| p[1])
+            }
+        }
+        .clamp(0.0, 1.0)
+    }
+
+    /// Inverse: y (0..1) back to the fader position x (0..1).
+    pub fn invert(&self, y: f32) -> f32 {
+        let y = y.clamp(0.0, 1.0);
+        match self {
+            Curve::Linear => y,
+            Curve::Log { k } => {
+                let k = k.max(0.01);
+                ((1.0 + y * (10f32.powf(k) - 1.0)).log10() / k).clamp(0.0, 1.0)
+            }
+            Curve::Points { points } => {
+                for w in points.windows(2) {
+                    let (a, b) = (w[0], w[1]);
+                    if y <= b[1] {
+                        let span = b[1] - a[1];
+                        return if span <= f32::EPSILON { a[0] } else { a[0] + (b[0] - a[0]) * (y - a[1]) / span };
+                    }
+                }
+                points.last().map_or(y, |p| p[0])
+            }
+        }
+        .clamp(0.0, 1.0)
+    }
+
+    fn validate(&self, ctx: &str, errors: &mut Vec<String>) {
+        match self {
+            Curve::Linear => {}
+            Curve::Log { k } => {
+                if !(*k > 0.0 && *k <= 8.0) {
+                    errors.push(format!("{ctx}: Kurve log braucht 0 < k <= 8"));
+                }
+            }
+            Curve::Points { points } => {
+                if points.len() < 2 || points.len() > 32 {
+                    errors.push(format!("{ctx}: Stützpunkte: 2 bis 32 Punkte erforderlich"));
+                    return;
+                }
+                let ok_range = points.iter().all(|p| (0.0..=1.0).contains(&p[0]) && (0.0..=1.0).contains(&p[1]));
+                let ascending = points.windows(2).all(|w| w[0][0] < w[1][0] && w[0][1] <= w[1][1]);
+                if !ok_range || !ascending || points[0][0] != 0.0 || points[points.len() - 1][0] != 1.0 {
+                    errors.push(format!("{ctx}: Stützpunkte: x streng aufsteigend von 0 bis 1, y nicht fallend, alles in 0..1"));
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- groups
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Slot {
+    pub name: Option<String>,
+    pub channel: Option<String>,
+    pub mix: Option<String>,
+    pub color: Option<String>,
+    pub curve: Curve,
+    pub min: f32,
+    pub max: f32,
+}
+
+impl Default for Slot {
+    fn default() -> Self {
+        Slot { name: None, channel: None, mix: None, color: None, curve: Curve::Linear, min: 0.0, max: 1.0 }
+    }
+}
+
+impl Slot {
+    /// Wave Link level for a hardware fader value 0..=255.
+    pub fn fader_to_level(&self, v: u8) -> f32 {
+        let y = self.curve.apply(v as f32 / 255.0);
+        self.min + y * (self.max - self.min)
+    }
+
+    /// Hardware fader value for a Wave Link level.
+    pub fn level_to_fader(&self, level: f32) -> u8 {
+        let span = self.max - self.min;
+        let y = if span.abs() <= f32::EPSILON { 0.0 } else { ((level - self.min) / span).clamp(0.0, 1.0) };
+        (self.curve.invert(y) * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupKind {
+    Mix,
+    Channel,
+    Free,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub id: String,
+    pub name: String,
+    pub kind: GroupKind,
+    pub channel: Option<String>,
+    pub mix: Option<String>,
+    pub alt: Option<String>,
+    pub color: Option<String>,
+    pub slots: Vec<Slot>,
+}
+
+impl Default for Group {
+    fn default() -> Self {
+        Group {
+            id: String::new(),
+            name: String::new(),
+            kind: GroupKind::Mix,
+            channel: None,
+            mix: None,
+            alt: None,
+            color: None,
+            slots: vec![Slot::default(); SLOTS],
+        }
+    }
+}
+
+/// Resolved target of a slot (Wave Link ids).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Target {
+    Cell { channel: String, mix: String },
+    Channel { channel: String },
+    Mix { mix: String },
+}
+
+impl Group {
+    pub fn target(&self, slot: usize) -> Option<Target> {
+        let s = self.slots.get(slot)?;
+        match self.kind {
+            GroupKind::Mix => Some(Target::Cell { channel: s.channel.clone()?, mix: self.mix.clone()? }),
+            GroupKind::Channel => Some(Target::Cell { channel: self.channel.clone()?, mix: s.mix.clone()? }),
+            GroupKind::Free => match (&s.channel, &s.mix) {
+                (Some(c), Some(m)) => Some(Target::Cell { channel: c.clone(), mix: m.clone() }),
+                (Some(c), None) => Some(Target::Channel { channel: c.clone() }),
+                (None, Some(m)) => Some(Target::Mix { mix: m.clone() }),
+                (None, None) => None,
+            },
+        }
+    }
+}
+
+// ---------------------------------------------------------------- actions
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type")]
+pub enum Action {
+    #[serde(rename = "noop")]
+    Noop,
+    #[serde(rename = "group.select")]
+    GroupSelect { id: String },
+    #[serde(rename = "group.next")]
+    GroupNext,
+    #[serde(rename = "group.prev")]
+    GroupPrev,
+    #[serde(rename = "view.toggle")]
+    ViewToggle,
+    #[serde(rename = "slot.mute.toggle")]
+    SlotMuteToggle { slot: u8 },
+    #[serde(rename = "slot.mute.set")]
+    SlotMuteSet { slot: u8, muted: bool },
+    #[serde(rename = "slot.level.set")]
+    SlotLevelSet { slot: u8, value: f32 },
+    #[serde(rename = "slot.level.step")]
+    SlotLevelStep { slot: u8, delta: f32 },
+    #[serde(rename = "device.reapply")]
+    DeviceReapply,
+    #[serde(rename = "config.reload")]
+    ConfigReload,
+}
+
+impl Default for Action {
+    fn default() -> Self {
+        Action::Noop
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    Goxlr,
+    Web,
+    Streamdeck,
+    Api,
+    Internal,
+}
+
+impl Action {
+    /// Problems with this action against the current configuration (empty = fine).
+    pub fn check(&self, cfg: &Config) -> Vec<String> {
+        let ids: BTreeSet<&str> = cfg.groups.iter().map(|g| g.id.as_str()).collect();
+        let mut e = Vec::new();
+        self.validate("Action", &ids, &mut e);
+        e
+    }
+
+    fn validate(&self, ctx: &str, groups: &BTreeSet<&str>, errors: &mut Vec<String>) {
+        let slot_ok = |s: u8| (s as usize) < SLOTS;
+        match self {
+            Action::GroupSelect { id } if !groups.contains(id.as_str()) => errors.push(format!("{ctx}: Gruppe `{id}` existiert nicht")),
+            Action::SlotMuteToggle { slot } | Action::SlotMuteSet { slot, .. } | Action::SlotLevelSet { slot, .. } | Action::SlotLevelStep { slot, .. }
+                if !slot_ok(*slot) =>
+            {
+                errors.push(format!("{ctx}: Slot muss 0..3 sein"))
+            }
+            Action::SlotLevelSet { value, .. } if !(0.0..=1.0).contains(value) => errors.push(format!("{ctx}: value muss 0..1 sein")),
+            Action::SlotLevelStep { delta, .. } if !(-1.0..=1.0).contains(delta) => errors.push(format!("{ctx}: delta muss -1..1 sein")),
+            _ => {}
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EncoderBinding {
+    pub cw: Action,
+    pub ccw: Action,
+}
+
+// ---------------------------------------------------------------- config
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApiConfig {
+    pub port: u16,
+    pub token: String,
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        ApiConfig { port: DEFAULT_PORT, token: String::new() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WavelinkConfig {
+    pub port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Timing {
+    /// A fader moved by hand is not overwritten by the motor for this long.
+    pub touch_timeout_ms: u64,
+    /// Minimum interval between level updates sent to Wave Link per slot.
+    pub send_interval_ms: u64,
+    /// Fader readings are treated as motor travel for this long after a motor command.
+    pub motor_settle_ms: u64,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Timing { touch_timeout_ms: 1500, send_interval_ms: 40, motor_settle_ms: 700 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MicConfig {
+    pub r#type: String,
+    pub gain: i64,
+}
+
+impl Default for MicConfig {
+    fn default() -> Self {
+        MicConfig { r#type: "dynamic".into(), gain: 40 }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeviceConfig {
+    pub mic: MicConfig,
+    pub routing: BTreeMap<String, Vec<String>>,
+    pub volumes: BTreeMap<String, i64>,
+    pub faders: [String; 4],
+}
+
+impl Default for DeviceConfig {
+    fn default() -> Self {
+        DeviceConfig {
+            mic: MicConfig::default(),
+            routing: BTreeMap::from([("mic".into(), vec!["chat_mic".into()]), ("system".into(), vec!["headphones".into()])]),
+            volumes: BTreeMap::from([("system".into(), 255), ("mic".into(), 255), ("headphones".into(), 30)]),
+            faders: ["line_in".into(), "console".into(), "sample".into(), "music".into()],
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Display {
+    pub brightness: u8,
+    /// name | group | value
+    pub scribble: String,
+}
+
+impl Default for Display {
+    fn default() -> Self {
+        Display { brightness: 100, scribble: "name".into() }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    pub schema_version: u32,
+    pub api: ApiConfig,
+    pub wavelink: WavelinkConfig,
+    pub timing: Timing,
+    pub device: DeviceConfig,
+    pub display: Display,
+    pub groups: Vec<Group>,
+    pub active_group: Option<String>,
+    pub buttons: BTreeMap<String, Action>,
+    pub encoders: BTreeMap<String, EncoderBinding>,
+    /// Internal: default groups were filled from the Wave Link matrix once.
+    pub autofill_done: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        let mut buttons = BTreeMap::new();
+        for i in 0..SLOTS {
+            buttons.insert(format!("Fader{}Mute", i + 1), Action::SlotMuteToggle { slot: i as u8 });
+        }
+        for (b, g) in [("SamplerSelectA", "g1"), ("SamplerSelectB", "g2"), ("SamplerSelectC", "g3")] {
+            buttons.insert(b.into(), Action::GroupSelect { id: g.into() });
+        }
+        let groups = (1..=3)
+            .map(|i| Group { id: format!("g{i}"), name: format!("Gruppe {i}"), ..Group::default() })
+            .collect();
+        Config {
+            schema_version: SCHEMA_VERSION,
+            api: ApiConfig::default(),
+            wavelink: WavelinkConfig::default(),
+            timing: Timing::default(),
+            device: DeviceConfig::default(),
+            display: Display::default(),
+            groups,
+            active_group: Some("g1".into()),
+            buttons,
+            encoders: BTreeMap::new(),
+            autofill_done: false,
+        }
+    }
+}
+
+fn is_color(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+impl Config {
+    /// All problems at once; empty = valid. The single place for validation.
+    pub fn validate(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        if self.schema_version != SCHEMA_VERSION {
+            e.push(format!("schema_version {} wird nicht unterstützt", self.schema_version));
+        }
+        if self.api.port < 1024 {
+            e.push("api.port muss >= 1024 sein".into());
+        }
+        let t = &self.timing;
+        if t.touch_timeout_ms == 0 || t.send_interval_ms == 0 || t.motor_settle_ms == 0 {
+            e.push("timing.*: Werte müssen > 0 sein".into());
+        }
+        if self.display.brightness > 100 {
+            e.push("display.brightness muss 0..100 sein".into());
+        }
+        if !["name", "group", "value"].contains(&self.display.scribble.as_str()) {
+            e.push("display.scribble muss name, group oder value sein".into());
+        }
+        // device section reuses the loader's checks
+        if let Err(err) = crate::config::from_parts(&self.device.mic.r#type, self.device.mic.gain, &self.device.routing, &self.device.volumes, &self.device.faders) {
+            e.push(format!("device: {err:#}"));
+        }
+
+        let mut ids = BTreeSet::new();
+        for g in &self.groups {
+            if g.id.is_empty() || !g.id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                e.push(format!("Gruppe `{}`: id nur aus Buchstaben, Ziffern, - und _", g.id));
+            }
+            if !ids.insert(g.id.as_str()) {
+                e.push(format!("Gruppen-id `{}` doppelt", g.id));
+            }
+        }
+        for g in &self.groups {
+            let ctx = format!("Gruppe `{}`", g.id);
+            if g.slots.len() != SLOTS {
+                e.push(format!("{ctx}: genau {SLOTS} Slots erforderlich"));
+            }
+            match g.kind {
+                GroupKind::Mix if g.channel.is_some() => e.push(format!("{ctx}: Typ mix darf keinen channel haben")),
+                GroupKind::Channel if g.mix.is_some() => e.push(format!("{ctx}: Typ channel darf keinen mix haben")),
+                _ => {}
+            }
+            if let Some(c) = &g.color {
+                if !is_color(c) {
+                    e.push(format!("{ctx}: Farbe `{c}` ist kein #RRGGBB"));
+                }
+            }
+            if let Some(a) = &g.alt {
+                if !ids.contains(a.as_str()) || *a == g.id {
+                    e.push(format!("{ctx}: alt `{a}` ist keine andere vorhandene Gruppe"));
+                }
+            }
+            for (i, s) in g.slots.iter().enumerate() {
+                let sctx = format!("{ctx}, Slot {}", i + 1);
+                if let Some(c) = &s.color {
+                    if !is_color(c) {
+                        e.push(format!("{sctx}: Farbe `{c}` ist kein #RRGGBB"));
+                    }
+                }
+                if !(0.0..=1.0).contains(&s.min) || !(0.0..=1.0).contains(&s.max) || s.min > s.max {
+                    e.push(format!("{sctx}: min/max müssen 0 <= min <= max <= 1 sein"));
+                }
+                s.curve.validate(&sctx, &mut e);
+            }
+        }
+        if let Some(a) = &self.active_group {
+            if !ids.contains(a.as_str()) {
+                e.push(format!("active_group `{a}` existiert nicht"));
+            }
+        }
+        for (name, a) in &self.buttons {
+            if !BUTTON_NAMES.contains(&name.as_str()) {
+                e.push(format!("Taste `{name}` ist unbekannt"));
+            }
+            a.validate(&format!("Taste {name}"), &ids, &mut e);
+        }
+        for (name, b) in &self.encoders {
+            if !ENCODER_NAMES.contains(&name.as_str()) {
+                e.push(format!("Encoder `{name}` ist unbekannt"));
+            }
+            b.cw.validate(&format!("Encoder {name} cw"), &ids, &mut e);
+            b.ccw.validate(&format!("Encoder {name} ccw"), &ids, &mut e);
+        }
+        e
+    }
+
+    pub fn group(&self, id: &str) -> Option<&Group> {
+        self.groups.iter().find(|g| g.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_config_is_valid() {
+        assert_eq!(Config::default().validate(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn linear_roundtrip_is_exact() {
+        let s = Slot::default();
+        for v in 0..=255u8 {
+            assert_eq!(s.level_to_fader(s.fader_to_level(v)), v);
+        }
+    }
+
+    #[test]
+    fn log_and_points_roundtrip() {
+        for curve in [Curve::Log { k: 2.0 }, Curve::Points { points: vec![[0.0, 0.0], [0.5, 0.2], [1.0, 1.0]] }] {
+            let s = Slot { curve, min: 0.1, max: 0.9, ..Slot::default() };
+            for v in (0..=255u8).step_by(5) {
+                let back = s.level_to_fader(s.fader_to_level(v));
+                assert!((back as i32 - v as i32).abs() <= 1, "{v} -> {back}");
+            }
+        }
+    }
+
+    #[test]
+    fn curve_edges() {
+        let c = Curve::Log { k: 2.0 };
+        assert_eq!(c.apply(0.0), 0.0);
+        assert!((c.apply(1.0) - 1.0).abs() < 1e-6);
+        assert!(c.apply(0.5) < 0.5, "log taper is below linear in the middle");
+    }
+
+    #[test]
+    fn targets_by_kind() {
+        let mut g = Group { kind: GroupKind::Mix, mix: Some("m".into()), ..Group::default() };
+        g.slots[1].channel = Some("c".into());
+        assert_eq!(g.target(0), None);
+        assert_eq!(g.target(1), Some(Target::Cell { channel: "c".into(), mix: "m".into() }));
+        let mut g = Group { kind: GroupKind::Channel, channel: Some("c".into()), ..Group::default() };
+        g.slots[2].mix = Some("m".into());
+        assert_eq!(g.target(2), Some(Target::Cell { channel: "c".into(), mix: "m".into() }));
+        let mut g = Group { kind: GroupKind::Free, ..Group::default() };
+        g.slots[0].channel = Some("c".into());
+        g.slots[3].mix = Some("m".into());
+        assert_eq!(g.target(0), Some(Target::Channel { channel: "c".into() }));
+        assert_eq!(g.target(3), Some(Target::Mix { mix: "m".into() }));
+    }
+
+    #[test]
+    fn validation_finds_problems() {
+        let mut c = Config::default();
+        c.groups[0].color = Some("blue".into());
+        c.buttons.insert("Nope".into(), Action::Noop);
+        c.buttons.insert("Bleep".into(), Action::GroupSelect { id: "zzz".into() });
+        c.device.mic.gain = 100;
+        let e = c.validate();
+        assert!(e.len() >= 4, "{e:?}");
+    }
+
+    #[test]
+    fn action_json_shape() {
+        let a: Action = serde_json::from_str(r#"{"type":"slot.mute.toggle","slot":2}"#).unwrap();
+        assert_eq!(a, Action::SlotMuteToggle { slot: 2 });
+        assert_eq!(serde_json::to_string(&Action::GroupNext).unwrap(), r#"{"type":"group.next"}"#);
+    }
+}

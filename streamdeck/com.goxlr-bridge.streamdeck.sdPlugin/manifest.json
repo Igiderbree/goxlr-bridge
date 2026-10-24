@@ -1,0 +1,147 @@
+{
+	"Name": "GoXLR Bridge",
+	"Version": "0.1.0.0",
+	"Author": "goxlr-bridge",
+	"Actions": [
+		{
+			"Name": "Fadergruppe waehlen",
+			"UUID": "com.goxlr-bridge.streamdeck.group-select",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Aktiviert eine Fadergruppe der GoXLR-Bridge und zeigt, ob sie aktiv ist.",
+			"PropertyInspectorPath": "ui/group-select.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Naechste Gruppe",
+			"UUID": "com.goxlr-bridge.streamdeck.group-next",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Wechselt zur naechsten Fadergruppe.",
+			"PropertyInspectorPath": "ui/simple.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Vorherige Gruppe",
+			"UUID": "com.goxlr-bridge.streamdeck.group-prev",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Wechselt zur vorherigen Fadergruppe.",
+			"PropertyInspectorPath": "ui/simple.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Ansicht Zeile/Spalte umschalten",
+			"UUID": "com.goxlr-bridge.streamdeck.view-toggle",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Wechselt auf die alternative Ansicht der aktiven Gruppe.",
+			"PropertyInspectorPath": "ui/simple.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Slot stumm",
+			"UUID": "com.goxlr-bridge.streamdeck.slot-mute",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Schaltet den Mute-Zustand eines Slots um und zeigt ihn an.",
+			"PropertyInspectorPath": "ui/slot-mute.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Beliebige Action",
+			"UUID": "com.goxlr-bridge.streamdeck.any-action",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Fuehrt eine beliebige Action der GoXLR-Bridge aus.",
+			"PropertyInspectorPath": "ui/any-action.html",
+			"Controllers": [
+				"Keypad"
+			],
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		},
+		{
+			"Name": "Slot Pegel (Dial)",
+			"UUID": "com.goxlr-bridge.streamdeck.slot-dial",
+			"Icon": "imgs/actions/action/icon",
+			"Tooltip": "Stream Deck +: Drehen aendert den Pegel, Druecken schaltet stumm.",
+			"PropertyInspectorPath": "ui/slot-dial.html",
+			"Controllers": [
+				"Encoder"
+			],
+			"Encoder": {
+				"layout": "$B1",
+				"Icon": "imgs/actions/action/icon",
+				"TriggerDescription": {
+					"Rotate": "Pegel aendern",
+					"Push": "Stumm umschalten"
+				}
+			},
+			"States": [
+				{
+					"Image": "imgs/actions/action/key",
+					"ShowTitle": false
+				}
+			]
+		}
+	],
+	"Category": "GoXLR Bridge",
+	"CategoryIcon": "imgs/plugin/category-icon",
+	"CodePath": "bin/plugin.js",
+	"Description": "Steuert die Fadergruppen und Slots der lokalen goxlr-bridge.",
+	"Icon": "imgs/plugin/marketplace",
+	"SDKVersion": 3,
+	"Software": {
+		"MinimumVersion": "7.1"
+	},
+	"OS": [
+		{
+			"Platform": "windows",
+			"MinimumVersion": "10"
+		}
+	],
+	"Nodejs": {
+		"Version": "24",
+		"Debug": "enabled"
+	},
+	"UUID": "com.goxlr-bridge.streamdeck"
+}

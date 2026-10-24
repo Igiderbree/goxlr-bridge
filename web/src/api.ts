@@ -1,0 +1,231 @@
+// Alle Typen und Aufrufe der lokalen API (siehe API.md, api_version 1).
+
+export type Color = string;
+export type Conn = 'connected' | 'connecting' | 'disconnected';
+
+export type Target =
+  | { kind: 'cell'; channel: string; mix: string }
+  | { kind: 'channel'; channel: string }
+  | { kind: 'mix'; mix: string };
+
+export type Curve =
+  | { type: 'linear' }
+  | { type: 'log'; k: number }
+  | { type: 'points'; points: [number, number][] };
+
+export interface Slot {
+  name: string | null;
+  channel: string | null;
+  mix: string | null;
+  color: Color | null;
+  curve: Curve;
+  min: number;
+  max: number;
+}
+
+export type GroupKind = 'mix' | 'channel' | 'free';
+
+export interface Group {
+  id: string;
+  name: string;
+  kind: GroupKind;
+  channel: string | null;
+  mix: string | null;
+  alt: string | null;
+  color: Color | null;
+  slots: Slot[];
+}
+
+export interface Action {
+  type: string;
+  [param: string]: unknown;
+}
+
+export interface EncoderActions {
+  cw: Action;
+  ccw: Action;
+}
+
+export type MicType = 'dynamic' | 'condenser' | 'jack';
+export type ScribbleMode = 'name' | 'group' | 'value';
+
+export interface Config {
+  schema_version: number;
+  api: { port: number; token: string };
+  wavelink: { port: number | null };
+  timing: { touch_timeout_ms: number; send_interval_ms: number; motor_settle_ms: number };
+  device: {
+    mic: { type: MicType; gain: number };
+    routing: Record<string, string[]>;
+    volumes: Record<string, number>;
+    faders: string[];
+  };
+  display: { brightness: number; scribble: ScribbleMode };
+  groups: Group[];
+  active_group: string;
+  buttons: Record<string, Action>;
+  encoders: Record<string, EncoderActions>;
+}
+
+export interface SlotState {
+  index: number;
+  name: string | null;
+  color: Color | null;
+  target: Target | null;
+  level: number | null;
+  fader: number;
+  muted: boolean;
+  touched: boolean;
+}
+
+export interface MatrixChannel {
+  id: string;
+  name: string;
+  type: string;
+  level: number;
+  muted: boolean;
+  mixes: { id: string; level: number; muted: boolean }[];
+}
+export interface MatrixMix {
+  id: string;
+  name: string;
+  level: number;
+  muted: boolean;
+}
+export interface Matrix {
+  channels: MatrixChannel[];
+  mixes: MatrixMix[];
+}
+
+export interface Snapshot {
+  connections: { goxlr: Conn; wavelink: Conn; streamdeck_clients: number };
+  goxlr: { firmware: string; serial: string; mic_level: number } | null;
+  active_group: string;
+  slots: SlotState[];
+  buttons_pressed: string[];
+  matrix: Matrix;
+}
+
+export interface LogEntry {
+  time: string;
+  level: 'info' | 'warn' | 'error';
+  msg: string;
+}
+
+export interface ActionParam {
+  name: string;
+  kind: 'slot' | 'group' | 'bool' | 'number';
+  min?: number;
+  max?: number;
+}
+export interface ActionInfo {
+  type: string;
+  label: string;
+  params: ActionParam[];
+}
+
+export interface BackupInfo {
+  name: string;
+  time: string;
+  size: number;
+}
+export interface VersionInfo {
+  name: string;
+  version: string;
+  api_version: number;
+  schema_version: number;
+}
+export interface StreamDeckInfo {
+  token: string;
+  clients: number;
+  plugin_available: boolean;
+  plugin_url: string;
+}
+export interface SystemInfo {
+  version: string;
+  config_path: string;
+  autostart: { enabled: boolean };
+}
+
+export type WsMessage =
+  | { type: 'state'; data: Snapshot }
+  | { type: 'log'; entry: LogEntry }
+  | { type: 'config_changed' }
+  | { type: 'action_result'; id: string; ok: boolean; error: string | null };
+
+export const BUTTON_NAMES = [
+  'Fader1Mute', 'Fader2Mute', 'Fader3Mute', 'Fader4Mute', 'MicrophoneMute', 'Bleep',
+  'EffectSelect1', 'EffectSelect2', 'EffectSelect3', 'EffectSelect4', 'EffectSelect5', 'EffectSelect6',
+  'EffectFx', 'EffectMegaphone', 'EffectRobot', 'EffectHardTune',
+  'SamplerSelectA', 'SamplerSelectB', 'SamplerSelectC',
+  'SamplerTopLeft', 'SamplerTopRight', 'SamplerBottomLeft', 'SamplerBottomRight', 'SamplerClear',
+] as const;
+export const ENCODER_NAMES = ['Pitch', 'Gender', 'Reverb', 'Echo'] as const;
+export const ROUTING_INPUTS = ['mic', 'line_in', 'console', 'system', 'game', 'chat', 'music', 'sample'] as const;
+export const ROUTING_OUTPUTS = ['headphones', 'broadcast', 'chat_mic', 'sampler', 'line_out'] as const;
+export const VOLUME_KEYS = ['headphones'] as const;
+
+/** Fehler mit lesbarer Nachricht; bei 422 stehen die Einzelfehler in `errors`. */
+export class ApiError extends Error {
+  status: number;
+  errors: string[];
+  constructor(status: number, message: string, errors: string[] = []) {
+    super(message);
+    this.status = status;
+    this.errors = errors;
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    throw new ApiError(0, 'Bridge nicht erreichbar');
+  }
+  const text = await res.text();
+  let json: unknown = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+  }
+  if (!res.ok) {
+    const j = (json ?? {}) as { error?: string; errors?: string[] };
+    const errors = Array.isArray(j.errors) ? j.errors : [];
+    throw new ApiError(res.status, j.error ?? errors[0] ?? `Fehler ${res.status}`, errors);
+  }
+  return json as T;
+}
+
+export const api = {
+  version: () => request<VersionInfo>('GET', '/api/version'),
+  state: () => request<Snapshot>('GET', '/api/state'),
+  config: () => request<Config>('GET', '/api/config'),
+  putConfig: (c: Config) => request<unknown>('PUT', '/api/config', c),
+  actions: () => request<ActionInfo[]>('GET', '/api/actions'),
+  postAction: (a: Action) => request<{ ok: boolean }>('POST', '/api/actions', { ...a, source: 'web' }),
+  backups: () => request<BackupInfo[]>('GET', '/api/backups'),
+  restoreBackup: (name: string) =>
+    request<unknown>('POST', `/api/backups/${encodeURIComponent(name)}/restore`),
+  deviceApply: () => request<unknown>('POST', '/api/device/apply'),
+  logs: (limit = 200) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
+  streamdeck: () => request<StreamDeckInfo>('GET', '/api/streamdeck'),
+  system: () => request<SystemInfo>('GET', '/api/system'),
+  setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),
+};
+
+export const EXPORT_URL = '/api/config/export';
+export const PLUGIN_URL = '/api/streamdeck/plugin';
+
+/** Fehlertext für die Anzeige (mehrere 422-Fehler als Liste). */
+export function errorLines(e: unknown): string[] {
+  if (e instanceof ApiError) return e.errors.length ? e.errors : [e.message];
+  return [e instanceof Error ? e.message : String(e)];
+}

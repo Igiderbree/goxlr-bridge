@@ -1,0 +1,158 @@
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type SystemInfo, type VersionInfo } from '../api';
+import { confirmDialog } from '../components/Dialog';
+import { ErrorList, PageHeader } from '../components/ui';
+import { getState, isDirty, loadConfig, notify, putConfig, useStore } from '../store';
+
+function fmtTime(t: string): string {
+  const d = new Date(t);
+  return isNaN(d.getTime()) ? t : d.toLocaleString('de-DE');
+}
+const fmtSize = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+
+function Logs() {
+  const s = useStore();
+  const [level, setLevel] = useState<'all' | 'warn' | 'error'>('all');
+  const [follow, setFollow] = useState(true);
+  const box = useRef<HTMLDivElement>(null);
+  const rows = s.logs.filter((l) => level === 'all' || (level === 'warn' ? l.level !== 'info' : l.level === 'error'));
+  useEffect(() => {
+    if (follow && box.current) box.current.scrollTop = box.current.scrollHeight;
+  }, [rows.length, follow]);
+  return (
+    <section class="panel">
+      <div class="row" style={{ marginBottom: '8px' }}>
+        <h2 class="spacer" style={{ margin: 0 }}>Logs</h2>
+        <select aria-label="Stufe" value={level} onChange={(e) => setLevel((e.target as HTMLSelectElement).value as typeof level)} style={{ width: 'auto' }}>
+          <option value="all">Alle</option>
+          <option value="warn">Warnungen und Fehler</option>
+          <option value="error">Nur Fehler</option>
+        </select>
+        <label class="check"><input type="checkbox" checked={follow} onChange={(e) => setFollow((e.target as HTMLInputElement).checked)} />Mitscrollen</label>
+      </div>
+      <div class="log" ref={box} role="log" aria-label="Protokoll">
+        {rows.length === 0 && <div class="muted">Keine Einträge.</div>}
+        {rows.map((l, i) => (
+          <div key={i} class={l.level}>
+            <span class="t">{new Date(l.time).toLocaleTimeString('de-DE')}</span>
+            <span class="lv">{l.level.toUpperCase()}</span>
+            {l.msg}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+export function SystemView() {
+  const s = useStore();
+  const [sys, setSys] = useState<SystemInfo | null>(null);
+  const [ver, setVer] = useState<VersionInfo | null>(null);
+  const [backups, setBackups] = useState<BackupInfo[] | null>(null);
+  const [err, setErr] = useState<string[]>([]);
+  const [importErr, setImportErr] = useState<string[]>([]);
+  const file = useRef<HTMLInputElement>(null);
+
+  async function refresh() {
+    try {
+      const [a, b, c] = await Promise.all([api.system(), api.version(), api.backups()]);
+      setSys(a); setVer(b); setBackups(c); setErr([]);
+    } catch (e) { setErr(errorLines(e)); }
+  }
+  useEffect(() => { if (s.ws === 'open') void refresh(); }, [s.ws]);
+
+  async function autostart(enabled: boolean) {
+    try {
+      await api.setAutostart(enabled);
+      setSys((p) => (p ? { ...p, autostart: { enabled } } : p));
+    } catch (e) { notify(errorLines(e)[0] ?? 'Fehler'); }
+  }
+
+  async function restore(b: BackupInfo) {
+    const ok = await confirmDialog({
+      title: 'Backup wiederherstellen?',
+      body: [`${b.name} (${fmtTime(b.time)}) ersetzt die aktuelle Konfiguration.`, ...(isDirty(s) ? ['Dein ungespeicherter Entwurf geht verloren.'] : [])],
+      confirmLabel: 'Wiederherstellen',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await api.restoreBackup(b.name);
+      await loadConfig();
+      notify('Backup wiederhergestellt');
+      void refresh();
+    } catch (e) { setErr(errorLines(e)); }
+  }
+
+  async function onImport(ev: Event) {
+    const input = ev.target as HTMLInputElement;
+    const f = input.files?.[0];
+    input.value = '';
+    if (!f) return;
+    setImportErr([]);
+    let cfg: Config;
+    try {
+      cfg = JSON.parse(await f.text()) as Config;
+      if (typeof cfg !== 'object' || cfg === null || !Array.isArray(cfg.groups)) throw new Error('x');
+    } catch {
+      setImportErr(['Die Datei ist keine gültige Konfiguration (JSON mit „groups“ erwartet).']);
+      return;
+    }
+    const ok = await confirmDialog({
+      title: 'Konfiguration importieren?',
+      body: [`„${f.name}“ ersetzt die aktuelle Konfiguration. Vorher wird ein Backup angelegt.`, 'Ein maskiertes Token („***“) behält das bestehende Token.', ...(isDirty(s) ? ['Dein ungespeicherter Entwurf geht verloren.'] : [])],
+      confirmLabel: 'Importieren',
+      danger: true,
+    });
+    if (!ok) return;
+    if (await putConfig(cfg)) void refresh();
+    else setImportErr(getState().saveErrors);
+  }
+
+  return (
+    <>
+      <PageHeader title="System" />
+      <ErrorList lines={err} title="Daten nicht verfügbar" />
+      <div class="grid grid-2">
+        <section class="panel">
+          <h2>Allgemein</h2>
+          <label class="check field">
+            <input type="checkbox" checked={sys?.autostart.enabled ?? false} disabled={!sys} onChange={(e) => void autostart((e.target as HTMLInputElement).checked)} />
+            Mit Windows starten
+          </label>
+          <dl class="kv">
+            <dt>Version</dt><dd>{ver ? `${ver.version} (API ${ver.api_version}, Schema ${ver.schema_version})` : '–'}</dd>
+            <dt>Konfiguration</dt><dd class="mono">{sys?.config_path ?? '–'}</dd>
+          </dl>
+        </section>
+        <section class="panel">
+          <h2>Export und Import</h2>
+          <p class="hint">Der Export enthält das Token nicht (maskiert).</p>
+          <div class="row">
+            <a class="btn" href={EXPORT_URL} download="goxlr-bridge-config.json">Konfiguration exportieren</a>
+            <button type="button" onClick={() => file.current?.click()}>Konfiguration importieren …</button>
+            <input ref={file} type="file" accept="application/json,.json" hidden onChange={(e) => void onImport(e)} />
+          </div>
+          <div style={{ marginTop: '8px' }}><ErrorList lines={importErr} title="Import fehlgeschlagen" /></div>
+        </section>
+      </div>
+      <section class="panel">
+        <h2>Backups</h2>
+        {!backups ? <p class="muted">Lade …</p> : backups.length === 0 ? <p class="muted">Keine Backups vorhanden.</p> : (
+          <table>
+            <thead><tr><th>Datei</th><th>Zeit</th><th>Größe</th><th /></tr></thead>
+            <tbody>
+              {backups.map((b) => (
+                <tr key={b.name}>
+                  <td class="mono">{b.name}</td><td>{fmtTime(b.time)}</td><td>{fmtSize(b.size)}</td>
+                  <td class="c"><button type="button" class="small" onClick={() => void restore(b)}>Wiederherstellen</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </section>
+      <Logs />
+    </>
+  );
+}

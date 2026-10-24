@@ -1,0 +1,32 @@
+{
+  "name": "goxlr-bridge-streamdeck",
+  "version": "0.1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "rollup -c",
+    "watch": "rollup -c -w --watch.onEnd=\"streamdeck restart com.goxlr-bridge.streamdeck\"",
+    "test": "vitest run",
+    "validate": "streamdeck validate com.goxlr-bridge.streamdeck.sdPlugin",
+    "pack": "rollup -c && streamdeck validate com.goxlr-bridge.streamdeck.sdPlugin && streamdeck pack com.goxlr-bridge.streamdeck.sdPlugin -o dist --force",
+    "mock": "node mock/server.mjs"
+  },
+  "dependencies": {
+    "@elgato/streamdeck": "^3.0.3"
+  },
+  "devDependencies": {
+    "@elgato/cli": "^1.10.3",
+    "@rollup/plugin-commonjs": "^29.0.3",
+    "@rollup/plugin-node-resolve": "^16.0.3",
+    "@rollup/plugin-terser": "^1.0.2",
+    "@rollup/plugin-typescript": "^12.3.1",
+    "@tsconfig/node20": "^20.1.10",
+    "@types/node": "^26.6.5",
+    "rollup": "^4.65.0",
+    "tslib": "^2.8.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.0.5",
+    "ws": "^8.22.0"
+  }
+}
+

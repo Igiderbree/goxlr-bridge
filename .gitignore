@@ -1,0 +1,11 @@
+# build output and dependencies
+target/
+node_modules/
+.snapshots/
+# local state: config.json holds the API token, backups/logs are runtime data
+config.json
+config.json.tmp
+config.toml
+backups/
+logs/
+*.zip

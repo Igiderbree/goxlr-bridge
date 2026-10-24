@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+	<head lang="de">
+		<title>Slot Pegel (Dial)</title>
+		<meta charset="utf-8" />
+		<script src="sdpi-components.js"></script>
+	</head>
+	<body>
+		<sdpi-item label="Slot">
+			<sdpi-select setting="slot" default="0">
+				<option value="0">Slot 1</option>
+				<option value="1">Slot 2</option>
+				<option value="2">Slot 3</option>
+				<option value="3">Slot 4</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Schritt pro Raste (%)">
+			<sdpi-textfield setting="step" default="2" placeholder="2" pattern="[0-9]+([.,][0-9]+)?"></sdpi-textfield>
+		</sdpi-item>
+
+		<sdpi-item label="Port">
+			<sdpi-textfield global setting="port" placeholder="47800" pattern="[0-9]{1,5}" required></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Token">
+			<sdpi-password global setting="token" placeholder="aus der Weboberflaeche (Bereich Stream Deck)"></sdpi-password>
+		</sdpi-item>		<sdpi-item>
+			<sdpi-button id="reload">Verbindung pruefen / Listen neu laden</sdpi-button>
+		</sdpi-item>
+		<script>
+			document.getElementById("reload").addEventListener("click", () => {
+				setTimeout(() => document.querySelectorAll("sdpi-select[datasource]").forEach((e) => e.refresh && e.refresh()), 800);
+			});
+		</script>
+	</body>
+</html>
+

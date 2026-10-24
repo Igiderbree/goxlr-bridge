@@ -1,0 +1,163 @@
+# ARCHITEKTUR – Windows-Zugriff auf die GoXLR (Weg c)
+
+Quelle (nur Referenz, MIT-Lizenz, © 2022–2024 Craig McLure, Nathan Adams):
+`goxlr-utility/usb/src/device/tusb/{device.rs,tusbaudio.rs}`. Wird Code übernommen, bleibt der
+MIT-Lizenzhinweis erhalten (siehe `THIRD-PARTY.md`, falls angelegt). Das Utility ist keine
+Laufzeitabhängigkeit.
+
+## Idee
+
+Der TC-Helicon-Treiber (nur der Treiber, nicht die App) bringt eine User-Mode-DLL mit, die
+Vendor-/Class-Requests an Interface 0 durchreicht. Wir laden diese DLL dynamisch und rufen sie
+auf. Weder WinUSB noch libusb noch Zadig.
+
+## DLL
+
+- Pfad: Registry `HKCR\CLSID\{024D0372-641F-4B7B-8140-F4DFE458C982}\InprocServer32\` (Standardwert).
+- Fallback: `C:/Program Files/TC-HELICON/GoXLR_Audio_Driver/W10_x64/goxlr_audioapi_x64.dll`
+- Geladen zur Laufzeit (libloading / `LoadLibrary`). Alle Exporte `extern "C"` (x64).
+- Erwartete API-Version: 12.5, 11.5 oder 7.5 (sonst nur Warnung).
+
+## Exporte (alle `TUSBAUDIO_…`)
+
+| Funktion | Signatur (aus dem Utility abgeleitet) |
+|---|---|
+| `GetApiVersion` | `() -> {u16 major, u16 minor}` |
+| `EnumerateDevices` | `() -> u32` (Status) |
+| `GetDeviceCount` | `() -> u32` |
+| `OpenDeviceByIndex` | `(u32 idx, *mut u32 handle) -> u32` |
+| `CloseDevice` | `(u32 handle) -> u32` |
+| `GetDeviceInstanceIdString` | `(u32 handle, *u16 buf, u32 len) -> u32` |
+| `GetDeviceProperties` | `(u32 handle, *mut Properties{vendor_id,product_id,…}) -> u32` |
+| `ClassVendorRequestOut` | `(handle, 1, 0, request, value, index, u16 len, *const u8 data, *mut u8 out, 64) -> u32` |
+| `ClassVendorRequestIn` | `(handle, 1, 0, request, value, index, u16 len, *mut u8 buf, *mut u8 out, 64) -> u32` |
+| `RegisterDeviceNotification` | `(handle, u32::MAX, HANDLE event, 0) -> u32` |
+| `ReadDeviceNotification` | `(handle, *const u32 0, *mut u8 buf, 1024, *mut u32 len) -> u32` |
+| `StatusCodeStringA` | `(u32) -> *const c_char` |
+| `GetDriverInfo` | `(*mut DriverInfo) -> u32` |
+
+Verifiziert an der echten DLL (5.57, 2026-10-24):
+- `out[0..4]` = LE-u32 „bytes transferred“ (OUT: 16 bei 16 gesendeten Byte, IN: 16 bei 16 gelesenen).
+  Der letzte Parameter (64) ist die Größe des `out`-Puffers.
+- Feste Argumente `1, 0` (Vendor, Empfänger Interface) funktionieren wie angenommen.
+- `Properties`: die ersten zwei i32 sind VID/PID (funktioniert mit 4096-Byte-Puffer).
+- Command-Index: nach `ResetCommandIndex`/Init zählt das Gerät ab **1**, also vor dem Senden hochzählen.
+- `IN req3` ohne anstehende Antwort liefert `TSTATUS_USBD_STATUS_STALL_PID (0xEF000004)` (normal).
+- Noch offen: Class-Request für die Sample-Rate (`0x0100/0x2900`, 48 kHz) – die Funktion
+  `ClassVendorRequestOut` unterscheidet Typ/Empfänger über die zwei festen Argumente, Werte unbekannt.
+
+## Geräteerkennung
+
+`EnumerateDevices` → `GetDeviceCount` → je Index `OpenDeviceByIndex` + `GetDeviceInstanceIdString`
+(UTF-16) + `GetDeviceProperties` (VID/PID) + `CloseDevice`. Der Instance-ID-String ist die Kennung.
+Hotplug: Utility pollt `CM_Get_Device_Interface_List` mit der GUID oben im Sekundentakt.
+
+## Befehlsframing (identisch zur libusb-Variante)
+
+- Senden: `OUT request=2, value=0, index=0`, Daten = 16-Byte-Header + Body.
+  Header LE: `[0..4] command_id u32`, `[4..6] body_len u16`, `[6..8] command_index u16`, Rest 0.
+- Antwort: `IN request=3, value=0, index=0, 1040 Byte`; erste 16 Byte = Header (gleiches Layout),
+  Rest = Daten. Passt der Index nicht, `ResetCommandIndex` senden und einmal wiederholen.
+- Command-Index zählt hoch, Wrap bei `u16::MAX`.
+
+## Init-Sequenz (Windows)
+
+1. 2 s warten (Kalibrierung), Gerät öffnen.
+2. Notification-Event registrieren (siehe unten).
+3. `IN request=0, value=0, index=0, 24 Byte`: aktiviert das Vendor-Interface (initialisiert auch
+   das Audio unter Windows – genau das wäre die Erklärung für Code 10 ohne Treiber).
+4. `OUT request=1, 0, 0, leer`: Soft-Reset; auf das „data ready“-Event warten.
+5. `IN request=3, 1040 Byte` lesen (Reset-Antwort).
+
+## Events
+
+`CreateEventA` + `RegisterDeviceNotification`; Schleife mit `WaitForSingleObject(event, 500)`,
+dann `ReadDeviceNotification` leeren. Pakete mit 6 Byte: `[1,1,1]` = Antwortdaten bereit,
+`[1,1,0]` = Button-/Fader-Änderung (danach `GetButtonStates` abfragen). Statuscode `3992977442`
+= Queue leer. Fehler `TSTATUS_INVALID_HANDLE` (`3992977480`) → Handle neu öffnen.
+
+## Bekannte Fallen im Utility (nicht übernehmen)
+
+- Notification-Puffer: Zeiger auf den `Vec`-Header statt auf die Daten (`&buffer as *const _`) – korrekt: `as_mut_ptr()`.
+- `GetDeviceInstanceIdString` schreibt in nicht initialisierten Speicher (`with_capacity` + Länge 0).
+- Von der Antwort gemeldete Länge wird nicht gegen die angeforderte geprüft.
+
+## Plan für `goxlr-bridge`
+
+```
+goxlr-bridge/
+  src/tusb.rs      # FFI-Schicht (libloading), sichere Wrapper, Event-Thread
+  src/protocol.rs  # Framing, Command-IDs, GetButtonStates, Fader setzen
+  src/main.rs      # Meilenstein 1: Konsole
+  (später) src/wavelink.rs   # WebSocket/JSON-RPC
+```
+
+## Stand Meilenstein 1b/2 (2026-10-24)
+
+### Gerät
+- Firmware 1.4.3 (build 110): Submixe unterstützt (>= 1.4.2.107), aber kein Mix2 (Full ab 1.5.0),
+  daher 22-Byte-Routingtabellen (Slot `0x20` = geroutet, je Input eine Tabelle für L und R).
+- Mic-Gain: `u16` in dB, gültig 0..=72 für Dynamic/Condenser/Jack (Utility-Validierung); Wert im
+  Body als 16.16 (`[0,0,lo,hi]`, Key 0x001 Dynamic, 0x002 Condenser, 0x003 Jack, MicType = Key 0x000).
+  Gemessen: 40 -> 50 brachte nur ca. +2 dB am Windows-Pegel, Ursache offen. 100 liegt außerhalb des Bereichs.
+- Command-Index zählt ab 1; ein frisch geöffnetes Handle sieht einen fortlaufenden Gerätezähler
+  (Resync per `ResetCommandIndex` genügt, kein Soft-Reset nötig).
+- Öffnen und Lesen löscht die Konfiguration nicht (getestet).
+
+### Prozessmodell
+- `run` besitzt das Gerät (Mutex `Local\goxlr-bridge-single-instance`), initialisiert voll (inkl.
+  Soft-Reset), schreibt `config.toml`, schreibt neu nach Verbindungsverlust oder Index-Resync.
+- Named Pipe `\\.\pipe\goxlr-bridge` (nur lokal): `status`, `info`, `watch`, `level [s]`.
+  `monitor`/`level`/`probe`/`status` fragen sie ab; ohne `run` öffnen sie das Gerät direkt
+  (Init nur, wenn es nicht antwortet). `apply`/`move`/`assign` verweigern sich bei laufendem `run`.
+- `config.toml` wird neben der exe bzw. in deren Elternordnern gesucht, nicht im Arbeitsverzeichnis.
+
+### Wave Link 3 (3.5.0, Interface-Revision 2)
+- Port: `%LOCALAPPDATA%\Packages\Elgato.WaveLink_g54w8ztgkx496\LocalState\ws-info.json` (`{"port":N}`),
+  Fallback 1884..1893. `ws://127.0.0.1:<port>`, Header `Origin: streamdeck://`, JSON-RPC 2.0.
+- Gelesen: `getApplicationInfo`, `getInputDevices`, `getOutputDevices`, `getChannels`, `getMixes`.
+- Abweichung zur Community-Spezifikation: Kanal-Mixe nutzen `id` statt `mixId`.
+- Mixe: `Personal Mix` = `PCM_IN_01_V_00_SD1`, `Chat Mix` = `PCM_IN_01_V_04_SD3`.
+- Ohne `setSubscription` kommen im Ruhezustand keine Notifications (6 s getestet).
+- Quellen: github.com/Agash/WaveLink.Client (PROTOCOL.md), Stream-Deck-Plugin-Verhalten, inoffiziell.
+
+### Wave Link 3 Events und Schreibzugriff (getestet 2026-10-24, Revision 2)
+- `setSubscription {"focusedAppChanged":{"isEnabled":true}}` funktioniert. `levelMeterChanged` wird in
+  Revision 2 mit allen getesteten Parameterformen (`type` channel/mix/input/output/all/"", `id` all, `subId`)
+  abgelehnt (-32602); nur das Abschalten wird akzeptiert. Pegel-Events sind damit vorerst nicht verfügbar.
+- Ohne Abonnement kommen die `*Changed`-Events für Zustandsänderungen trotzdem (kein Abo nötig).
+- `setChannel` (partiell): `{id, level?, isMuted?, mixes:[{id, level?, isMuted?}]}`. Antwort = die gesendeten Felder.
+  Ein Kanal-Level (`level`) ist der Kanal-Master, `mixes[].level` der Pegel des Kanals in einem Mix (Matrix-Zelle).
+- Notification nach jeder Änderung (auch nach eigenen = Echo): `channelChanged {id, name, type, <geänderte Felder>}`;
+  bei Mix-Änderung enthält `mixes` den vollständigen Eintrag der geänderten Zelle `{id, isMuted, level}`.
+  Mehrere Felder in einem Aufruf können als getrennte Events ankommen.
+- `focusedAppChanged {id, name}`.
+- Ausgangszustand nach dem Test wiederhergestellt und verifiziert (Music, Voice chat).
+
+## Gesamtarchitektur (Nachtlauf 2026-10-24)
+
+```
+ GoXLR (USB, TC-Helicon-Treiber-DLL)          Wave Link 3 (WebSocket JSON-RPC)
+        |  goxlr_adapter.rs (ControllerDevice)       |  wl_adapter.rs (AudioBackend)
+        |  Events: Fader, Tasten, Encoder, Pegel      |  Events: Matrix, channelChanged, mixChanged
+        v                                             v
+   +---------------------- Bus (mpsc<Msg>) ----------------------+
+   |                         app.rs: Core-Thread                  |
+   |   engine.rs  Zustandsmaschine (pure): Ereignis + Zeit -> Effects           |
+   |   model.rs   Config/Gruppen/Slots/Kurven/Actions + Validierung            |
+   |   configstore.rs  config.json: Migration, atomar speichern, Backups       |
+   +-----------------------------+---------------------------------+
+        Effects: ControllerCmd -> GoXLR, AudioCmd -> Wave Link, Publish -> Snapshot
+                                  |
+                  api.rs (axum, 127.0.0.1:47800): REST + WebSocket + eingebettete Weboberfläche (web\dist)
+                                  |
+                  Frontends: Weboberfläche (web\), Stream-Deck-Plugin (streamdeck\), CLI (ipc-Pipe), Tray (tray.rs)
+```
+
+- Neuer Controller: `ControllerDevice` implementieren (`session` blockiert, sendet `ControllerEvent`, nimmt `ControllerCmd`), in `app.rs` starten.
+- Neues Mischpult: `AudioBackend` implementieren (`session`, `AudioEvent`/`AudioCmd`), in `app.rs` starten.
+- Neue Action: Variante in `model::Action`, Behandlung in `Engine::action`, Eintrag in `api::registry()`; Tasten, Encoder, Stream Deck, Web und API
+  nutzen sie sofort.
+- Konfiguration: `schema_version` + `configstore::migrate` (ein Schritt je Version); Validierung nur in `Config::validate`.
+- Module: `tusb` (FFI zur Treiber-DLL), `protocol` (Whitelist + Framing), `device` (Request/Response), `setup` (Startkonfiguration),
+  `led` (Farbkarte, Tastenzustände, Scribble-Bitmaps via GDI), `ipc` (Named Pipe für CLI-Werkzeuge), `autostart`, `util`.
