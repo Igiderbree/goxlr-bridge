@@ -187,11 +187,18 @@ Fader-Stil Meter bzw. Verlauf+Meter. Ob das geht, hängt an zwei Fragen, die nur
 - **Sicherheitsprüfung live:** `goxlr-bridge levelsim-check` zeigt, was die Regeln sehen. **Befund: `Chat (2- TC-HELICON GoXLR)` ist auf diesem PC das Windows-Standardgerät (Standard und Multimedia).** Die Regeln würden den Betrieb deshalb stoppen. Vor dem Test muss das Standardgerät geändert werden (z. B. auf `System (… GoXLR)` oder ein Wave-Link-Gerät); das ist eine Windows-Einstellung, die die Bridge nie selbst ändert.
 - Kein fremdes Audio aktiv auf den vier Geräten (fünf inaktive Sitzungen auf Chat, zwei auf Game/Music, eine auf Sample).
 
-### Offen: Fragen 1 und 2 (Beobachtung nötig)
-1. Zeigt die LED-Leiste Pegel an, wenn der Kanal nirgendwohin geroutet ist?
-2. Misst der GoXLR vor oder nach dem Fader? (Pegelstufen bei vollem Fader, dann fährt der Fader bei konstantem Signal 100 % -> 0 % -> 100 %: ändert sich die Leiste mit der Position = nach dem Fader.)
-Der Test ist fertig: `goxlr-bridge levelsim-test meter` bzw. `gradient_meter` (siehe MORGEN.md). Er wertet nichts aus, er zeigt es auf der Leiste.
-Folgerung für den Bau: Ist der Pegel hinter dem Fader gemessen, muss die Amplitude um den Fader-Gewinn angehoben werden (begrenzt auf `MAX_AMPLITUDE`), bei niedrigem Fader zeigt die Leiste dann zwangsläufig wenig. Ist er davor, folgt die Leiste direkt dem Wave-Link-Pegel.
+### Ergebnis der Fragen 1 und 2 (beobachtet 2026-10-24, Firmware 1.4.3)
+1. **Ja, der GoXLR zeigt Pegel auch bei nirgendwohin geroutetem Kanal**, aber je nach Stil verschieden:
+   - Stil **`gradient_meter`** (Verlauf + Meter): **der Balken wächst mit dem Pegel** von unten nach oben (Stufen -46 … -14 dBFS).
+   - Stil **`meter`**: die **ganze Leiste** leuchtet, nur die **Farbe** ändert sich mit dem Pegel.
+2. **Der GoXLR misst nach dem Fader**: bei konstantem Signal wurde der Balken kürzer, als der Fader herunterfuhr.
+Folgerung: Pegelanzeige im Stil `gradient_meter`; die Amplitude folgt direkt dem Wave-Link-Pegel, die Slot-Lautstärke wird **nicht** eingerechnet (der GoXLR-Fader tut das selbst). Farben: zwei gleiche Farben ergeben einen einfarbigen Balken, Grün unten / Rot oben einen Aussteuerungs-Verlauf.
+Vorher hing der Test: WASAPI-Aufrufe aus dem Bridge-Prozess (in dem auch die TC-Helicon-Treiber-DLL lebt) blieben schon beim Aufzählen der Geräte stehen, aus einem eigenen Prozess klappen sie sofort. Seitdem läuft alles Windows-Audio im Hilfsprozess `goxlr-bridge audio-helper` (`audio_helper.rs`: eine JSON-Zeile je Anfrage/Antwort über stdin/stdout; schließt die Bridge, endet der Hilfsprozess und mit ihm jeder Ton). Die genaue Ursache des Hängens ist nicht gemessen (kein Debugger), nur der Unterschied.
+
+### Betrieb (Teil A, `display.level_sim`)
+- Engine: pro Slot `ls_follows` = Simulation an, Pegel-Stil (`meter`/`gradient_meter`), Ziel vorhanden. Amplitude = `levelsim_amplitude(meter)` = 0,2 · 10^((60·m − 60)/20) (Wave-Link-Vollaussteuerung landet bei -14 dBFS, der getesteten Obergrenze). Stummes Ziel, leerer Slot, anderer Stil: 0. Wechsel der Quelle (Gruppe, Seite, Ziel): 150 ms Stille (`LEVELSIM_SWITCH_GAP`), danach weiches Einblenden; Meterwerte nicht mehr abonnierter Ziele werden verworfen (kein stehenbleibender alter Pegel). Es bleiben immer genau vier Töne, egal wie viele Gruppen.
+- Runner (`levelsim::run_live`, eigener Thread): hält den Hilfsprozess, startet die vier Töne erst, wenn alle Regeln erfüllt sind; prüft billige Regeln alle 100 ms, Windows-Regeln jede Sekunde; bei Verstoß sofort Stille, Warnung im Log und im Snapshot (`levelsim.problems`, Übersicht), automatischer Neustart, sobald alles wieder passt. Nach einem GoXLR-Reset bleibt er still, bis die Bridge die Gerätekonfiguration neu geschrieben hat (`ResetGate`).
+- Konfiguration: Einschalten nur, wenn Game/Chat/Music/Sample im Routing nirgendwohin gehen (Validierung); die Fader liegen dann fest auf diesen vier Kanälen. Der Machbarkeitstest verweigert sich, solange `level_sim` an ist.
 
 ### Sicherheitsregeln (umgesetzt in `levelsim.rs`, getestet, vor und während des Abspielens)
 - Routing der vier Kanäle in der Konfiguration leer; zusätzlich schreibt die Bridge für die Simulation selbst eine Gerätekonfiguration ohne diese Routen (`levelsim::apply`).

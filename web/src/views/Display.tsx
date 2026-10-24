@@ -2,7 +2,8 @@ import type { ScribbleMode } from '../api';
 import { LedEditor } from '../components/LedEditor';
 import { LedGroupSection } from '../components/LedGroupSection';
 import { ColorField, Field, Loading, PageHeader } from '../components/ui';
-import { defaultLed } from '../ledlogic';
+import { FaderLedBar } from '../components/FaderLedBar';
+import { BUILTIN_TEMPLATES, applyTemplate, defaultLed, previewValue, styleIsMeter } from '../ledlogic';
 import { edit, useStore, working } from '../store';
 
 const SCRIBBLE: { id: ScribbleMode; label: string; hint: string }[] = [
@@ -21,6 +22,7 @@ export function DisplayView() {
   return (
     <>
       <PageHeader title="Licht & Anzeige" />
+      <LevelSimPanel />
       <div class="grid grid-2">
         <section class="panel">
           <h2>Helligkeit</h2>
@@ -71,5 +73,72 @@ export function DisplayView() {
       </section>
       <LedGroupSection />
     </>
+  );
+}
+
+const SIM_CHANNELS = ['Game', 'Chat', 'Music', 'Sample'];
+
+/** "Pegelanzeige über Ersatzsignal": Schalter, Erklärung, Status und Live-Vorschau. */
+function LevelSimPanel() {
+  const s = useStore();
+  const cfg = working(s);
+  if (!cfg) return null;
+  const on = !!cfg.display.level_sim;
+  const live = s.snapshot?.levelsim;
+  const slots = s.snapshot?.slots ?? [];
+  const meterStyle = styleIsMeter(cfg.display.fader_led?.style ?? 'gradient');
+  const tpl = BUILTIN_TEMPLATES.find((t) => t.id === 'builtin-meter-gr');
+  const solid = BUILTIN_TEMPLATES.find((t) => t.id === 'builtin-meter-solid');
+  return (
+    <section class="panel">
+      <h2>Pegelanzeige über Ersatzsignal</h2>
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={on} onChange={(e) => edit((c) => { c.display.level_sim = (e.target as HTMLInputElement).checked; })} />
+        <span>Pegelanzeige über Ersatzsignal <span class="muted">(Standard: aus)</span></span>
+      </label>
+      <p class="hint">
+        Die LED-Leisten springen mit dem Pegel wie beim Original-GoXLR. Dafür spielt die Bridge pro Fader einen leisen
+        60-Hz-Ton auf die GoXLR-Kanäle {SIM_CHANNELS.join(', ')} (Fader 1 bis 4). Diese Kanäle sind im GoXLR nirgendwohin
+        geroutet, der Ton ist also nicht zu hören. Seine Lautstärke folgt dem Wave-Link-Pegel dessen, was der Fader gerade
+        steuert. Der GoXLR misst nach dem Fader: Fader runter ergibt einen kürzeren Balken.
+      </p>
+      <p class="hint">
+        Sicherheitsregeln (laufend geprüft, bei Verstoß sofort Stille): Routing der vier Kanäle leer, keiner davon ist
+        Windows-Standardgerät, kein anderes Programm spielt darauf, Signal begrenzt (höchstens etwa -14 dBFS).
+        Die LED-Leiste braucht dafür einen Pegel-Stil (Vorlage „Aussteuerung“); der bisherige Modus
+        „ganze Leiste nach Pegel einfärben“ bleibt wählbar.
+      </p>
+      {on && !meterStyle && (
+        <p class="hint warn-text">Der Standard-Stil der Fader-LEDs ist kein Pegel-Stil. Ohne Pegel-Stil (Gruppe/Slot) bleibt der Ton für diesen Fader aus.</p>
+      )}
+      <div class="row" style={{ gap: '8px', flexWrap: 'wrap', marginTop: '8px' }}>
+        {tpl && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(tpl); })}>Vorlage „Aussteuerung“ als Standard</button>}
+        {solid && <button type="button" onClick={() => edit((c) => { c.display.fader_led = applyTemplate(solid); })}>Einfarbig als Standard</button>}
+      </div>
+      {on && (
+        <>
+          <h3 style={{ marginTop: '16px' }}>Status</h3>
+          {!live || !live.enabled ? (
+            <p class="muted">Wird nach dem Speichern aktiv.</p>
+          ) : live.playing ? (
+            <p>Läuft.</p>
+          ) : (
+            <ul class="warn-list" aria-live="polite">
+              {(live.problems.length ? live.problems : ['Angehalten']).map((p, i) => (<li key={i}><span class="lv warn">Angehalten</span><span class="m">{p}</span></li>))}
+            </ul>
+          )}
+          <h3 style={{ marginTop: '16px' }}>Live-Vorschau</h3>
+          <div class="row" style={{ gap: '24px', flexWrap: 'wrap' }}>
+            {slots.map((sl) => (
+              <div key={sl.index} style={{ textAlign: 'center' }}>
+                {sl.led && <FaderLedBar state={sl.led} value={previewValue(sl.led.style, sl.fader, sl.meter, !!live?.playing)} height={120} label={`Vorschau Fader ${sl.index + 1}`} />}
+                <div class="muted" style={{ marginTop: '4px' }}>{sl.index + 1}: {SIM_CHANNELS[sl.index]}</div>
+              </div>
+            ))}
+          </div>
+          <p class="hint">Vorschau aus den Wave-Link-Pegeln (Näherung); maßgeblich ist, was der GoXLR zeigt.</p>
+        </>
+      )}
+    </section>
   );
 }

@@ -278,6 +278,8 @@ pub enum Effect {
     /// Persist this configuration (active group, autofilled groups).
     PersistConfig(Box<Config>),
     ReloadConfig,
+    /// Replacement-signal amplitudes for faders 1-4 (None = level simulation off).
+    LevelSim(Option<[f32; SLOTS]>),
 }
 
 // ------------------------------------------------------------ snapshot (API.md)
@@ -307,6 +309,8 @@ pub struct SlotSnapshot {
     pub muted: bool,
     pub touched: bool,
     pub led: FaderLedView,
+    /// Wave Link meter (0..1 = -60..0 dBFS) of the target, when the bridge subscribes it.
+    pub meter: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -386,6 +390,10 @@ pub struct Engine {
     /// Feasibility test: Wave Link sync and hand moves are ignored so the test owns the faders.
     levelsim_hold: bool,
     levelsim_style: Option<FaderStyle>,
+    /// Live level simulation: meter followed per slot, when it last changed, last amplitudes sent.
+    ls_keys: [Option<MeterKey>; SLOTS],
+    ls_switch: [Option<Instant>; SLOTS],
+    ls_sent: Option<[f32; SLOTS]>,
 }
 
 /// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
@@ -401,6 +409,21 @@ struct LedTest {
 }
 
 const DISPLAY_MIN_INTERVAL: Duration = Duration::from_millis(125);
+/// Silence after the level source of a fader changed (group or page switch).
+pub const LEVELSIM_SWITCH_GAP: Duration = Duration::from_millis(150);
+/// Replacement-signal amplitude at 0 dBFS in Wave Link (about -14 dBFS, tested on the device).
+pub const LEVELSIM_MAX_AMPLITUDE: f32 = 0.2;
+
+/// Tone amplitude for a Wave Link meter value (0..1 = -60..0 dBFS): the same dB, shifted so that
+/// Wave Link full scale lands on `LEVELSIM_MAX_AMPLITUDE`; silence stays silence.
+pub fn levelsim_amplitude(meter: f32) -> f32 {
+    let m = meter.clamp(0.0, 1.0);
+    if m <= 0.0 {
+        return 0.0;
+    }
+    let db = 60.0 * m - 60.0;
+    LEVELSIM_MAX_AMPLITUDE * 10f32.powf(db / 20.0)
+}
 const LED_TEST_SECS: u64 = 12;
 
 /// Motor position (0..=255) of the test sweep after `sec` seconds: up, short hold, down.
@@ -445,6 +468,9 @@ impl Engine {
             levelsim_active: false,
             levelsim_hold: false,
             levelsim_style: None,
+            ls_keys: Default::default(),
+            ls_switch: [None; SLOTS],
+            ls_sent: None,
         }
     }
 
@@ -577,13 +603,16 @@ impl Engine {
         let mut want = BTreeSet::new();
         for s in 0..SLOTS {
             let led = self.led_for(s);
-            if led.mode == LedMode::Relative && led.source == LedSource::Level && !led.stops.is_empty() {
+            let colour = led.mode == LedMode::Relative && led.source == LedSource::Level && !led.stops.is_empty();
+            if colour || self.ls_follows(s) {
                 if let Some(t) = self.target(s) {
                     want.insert(meter_key(&t));
                 }
             }
         }
         let want: Vec<MeterKey> = want.into_iter().collect();
+        // a value of a meter that is no longer subscribed would stand still: forget it
+        self.meters.retain(|k, _| want.contains(k));
         if want != self.meter_subs {
             self.meter_subs = want.clone();
             fx.push(Effect::Audio(AudioCmd::Meters(want)));
@@ -592,6 +621,7 @@ impl Engine {
 
     fn refresh_display(&mut self, fx: &mut Vec<Effect>) {
         self.refresh_meters(fx);
+        self.refresh_levelsim(fx);
         let v = self.views();
         let leds = self.leds(&v);
         let key = (v, leds);
@@ -785,6 +815,7 @@ impl Engine {
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
         self.clock = now;
         let mut fx = Vec::new();
+        self.refresh_levelsim(&mut fx); // the short silence after a source change ends by time
         self.mon_tick(now, &mut fx);
         self.led_test_tick(now, &mut fx);
         if self.display_pending {
@@ -909,7 +940,8 @@ impl Engine {
                 if changed {
                     let n = fx.len();
                     self.refresh_display(&mut fx);
-                    if fx.len() > n {
+                    // with the level simulation the overview shows the meters live (publishing is rate-limited)
+                    if fx.len() > n || self.levelsim_on() {
                         fx.push(Effect::Publish);
                     }
                 }
@@ -1132,7 +1164,7 @@ impl Engine {
     /// The device section to write: configuration plus what the monitoring mode owns.
     pub fn effective_device(&self) -> DeviceConfig {
         let mut d = self.device_for(self.cfg.monitoring.mode);
-        if self.levelsim_active {
+        if self.levelsim_active || self.cfg.display.level_sim {
             crate::levelsim::apply(&mut d);
         }
         d
@@ -1156,6 +1188,70 @@ impl Engine {
         self.refresh_display(&mut fx);
         fx.push(Effect::Publish);
         fx
+    }
+
+    // -------------------------------------------------------- live level simulation
+    //
+    // One tone per physical fader (1 Game, 2 Chat, 3 Music, 4 Sample, routed nowhere). Its amplitude
+    // follows the Wave Link meter of whatever the slot controls in the active group; the GoXLR
+    // measures after its fader, so the slot volume is not applied a second time. A change of the
+    // source (group, page, slot target) silences the tone for a moment, an empty slot keeps it off.
+
+    fn levelsim_on(&self) -> bool {
+        self.cfg.display.level_sim && !self.levelsim_hold
+    }
+
+    /// The slot drives its tone: simulation on, a meter LED style, and something to follow.
+    fn ls_follows(&self, slot: usize) -> bool {
+        self.levelsim_on() && matches!(self.led_for(slot).style, FaderStyle::Meter | FaderStyle::GradientMeter) && self.target(slot).is_some()
+    }
+
+    fn slot_muted(&self, t: &Target) -> bool {
+        if self.is_mon_cell(t) {
+            self.cfg.monitoring.user_mute
+        } else {
+            self.matrix.muted(t).unwrap_or(false)
+        }
+    }
+
+    /// Amplitudes for the four tones right now (pure apart from reading the state).
+    fn ls_amplitudes(&mut self) -> [f32; SLOTS] {
+        let mut out = [0.0; SLOTS];
+        for (s, amp) in out.iter_mut().enumerate() {
+            let key = if self.ls_follows(s) { self.target(s).map(|t| meter_key(&t)) } else { None };
+            if key != self.ls_keys[s] {
+                self.ls_keys[s] = key.clone();
+                self.ls_switch[s] = Some(self.clock);
+            }
+            let Some(key) = key else { continue };
+            if self.ls_switch[s].is_some_and(|t| self.clock.duration_since(t) < LEVELSIM_SWITCH_GAP) {
+                continue; // fresh source: no old level, start from silence
+            }
+            if self.target(s).is_some_and(|t| self.slot_muted(&t)) {
+                continue;
+            }
+            *amp = levelsim_amplitude(self.meters.get(&key).copied().unwrap_or(0.0));
+        }
+        out
+    }
+
+    fn refresh_levelsim(&mut self, fx: &mut Vec<Effect>) {
+        if !self.levelsim_on() {
+            if self.ls_sent.take().is_some() {
+                self.ls_keys = Default::default();
+                fx.push(Effect::LevelSim(None));
+            }
+            return;
+        }
+        let amps = self.ls_amplitudes();
+        let changed = match &self.ls_sent {
+            None => true,
+            Some(old) => old.iter().zip(&amps).any(|(a, b)| (a - b).abs() > 0.0005 || ((*a == 0.0) != (*b == 0.0))),
+        };
+        if changed {
+            self.ls_sent = Some(amps);
+            fx.push(Effect::LevelSim(Some(amps)));
+        }
     }
 
     /// Feasibility test only: moves the fader of `slot`; Wave Link is not told.
@@ -1331,6 +1427,7 @@ impl Engine {
                     muted: views[i].muted,
                     touched: self.touched(i, now),
                     led: views[i].led.clone(),
+                    meter: t.as_ref().and_then(|t| self.meters.get(&meter_key(t)).copied()),
                     target: t,
                 }
             })
@@ -1947,6 +2044,118 @@ mod tests {
         e.set_config(c, t)
     }
 
+    fn amps(fx: &[Effect]) -> Option<Option<[f32; SLOTS]>> {
+        fx.iter().rev().find_map(|f| if let Effect::LevelSim(a) = f { Some(*a) } else { None })
+    }
+
+    fn key(ch: &str, mix: &str) -> MeterKey {
+        MeterKey { kind: "channel".into(), id: ch.into(), sub: Some(mix.into()) }
+    }
+
+    /// Level simulation on, every bar in the meter style that showed a jumping bar on the device.
+    fn levelsim_engine() -> (Engine, Instant) {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(10), |c| {
+            c.display.level_sim = true;
+            c.display.fader_led = FaderLed { style: FaderStyle::GradientMeter, ..FaderLed::default() };
+        });
+        (e, t0)
+    }
+
+    #[test]
+    fn levelsim_amplitude_keeps_the_db_and_puts_full_scale_at_the_tested_maximum() {
+        assert_eq!(levelsim_amplitude(0.0), 0.0);
+        assert_eq!(levelsim_amplitude(-1.0), 0.0);
+        assert!((levelsim_amplitude(1.0) - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6);
+        assert!((levelsim_amplitude(2.0) - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6, "never above the maximum");
+        // -30 dBFS in Wave Link = 30 dB below the maximum
+        assert!((levelsim_amplitude(0.5) - LEVELSIM_MAX_AMPLITUDE * 10f32.powf(-1.5)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn levelsim_follows_the_meter_of_each_slot_and_subscribes_exactly_those() {
+        let (mut e, t0) = engine();
+        let fx = with_cfg(&mut e, t0 + ms(10), |c| {
+            c.display.level_sim = true;
+            c.display.fader_led = FaderLed { style: FaderStyle::GradientMeter, ..FaderLed::default() };
+        });
+        // the faders go to Game/Chat/Music/Sample and those channels are routed nowhere
+        let dev = fx.iter().find_map(|f| if let Effect::Controller(ControllerCmd::ApplyDevice(d)) = f { Some(d.clone()) } else { None }).expect("device rewritten");
+        assert_eq!(dev.faders, ["game", "chat", "music", "sample"].map(String::from));
+        assert!(crate::levelsim::routed_inputs(&dev).is_empty());
+        let subs: Vec<MeterKey> = ["c1", "c2", "c3", "c4"].iter().map(|c| key(c, "m1")).collect();
+        assert!(fx.contains(&Effect::Audio(AudioCmd::Meters(subs))));
+        assert_eq!(amps(&fx), Some(Some([0.0; 4])), "a fresh source starts silent");
+        // past the switch gap a level arrives: only that fader's tone rises
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c2", "m1"), 1.0)]), t0 + ms(400));
+        let a = amps(&fx).unwrap().unwrap();
+        assert!((a[1] - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6 && a[0] == 0.0 && a[2] == 0.0 && a[3] == 0.0, "{a:?}");
+        // the same values again: nothing new to send
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c2", "m1"), 1.0)]), t0 + ms(450));
+        assert_eq!(amps(&fx), None);
+    }
+
+    #[test]
+    fn a_group_switch_moves_the_source_and_starts_from_silence_without_the_old_level() {
+        let (mut e, t0) = levelsim_engine();
+        e.audio_event(AudioEvent::Meter(vec![(key("c2", "m1"), 1.0)]), t0 + ms(400));
+        // g2 (channel c1 across mixes): slot 1 now follows c1 in m2
+        let fx = e.action(Action::GroupSelect { id: "g2".into() }, Source::Web, t0 + ms(1000));
+        assert_eq!(amps(&fx), Some(Some([0.0; 4])), "old level gone at once");
+        assert!(fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::Meters(m)) if m.contains(&key("c1", "m2")) && !m.contains(&key("c2", "m1")))));
+        // a level for the new source within the gap is held back ...
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c1", "m2"), 1.0)]), t0 + ms(1050));
+        assert!(amps(&fx).is_none_or(|a| a.unwrap()[1] == 0.0));
+        // ... and fades in once the gap is over (tick)
+        let fx = e.tick(t0 + ms(1000) + LEVELSIM_SWITCH_GAP + ms(10));
+        assert!((amps(&fx).unwrap().unwrap()[1] - LEVELSIM_MAX_AMPLITUDE).abs() < 1e-6);
+        // the old meter value is forgotten: going back does not show it again
+        let fx = e.action(Action::GroupSelect { id: "g1".into() }, Source::Web, t0 + ms(3000));
+        assert_eq!(amps(&fx).unwrap().unwrap()[1], 0.0);
+        let fx = e.tick(t0 + ms(3500));
+        assert!(amps(&fx).is_none_or(|a| a.unwrap()[1] == 0.0), "no stale level of c2 after coming back");
+    }
+
+    #[test]
+    fn empty_and_muted_slots_keep_their_tone_off() {
+        let (mut e, t0) = levelsim_engine();
+        let fx = with_cfg(&mut e, t0 + ms(20), |c| c.groups[0].slots[3].channel = None);
+        assert!(fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::Meters(m)) if !m.contains(&key("c4", "m1")) && m.len() == 3)), "an empty slot follows nothing");
+        e.action(Action::SlotMuteSet { slot: 0, muted: true }, Source::Web, t0 + ms(30));
+        let fx = e.audio_event(AudioEvent::Meter(vec![(key("c1", "m1"), 1.0), (key("c2", "m1"), 1.0)]), t0 + ms(500));
+        let a = amps(&fx).unwrap().unwrap();
+        assert_eq!(a[0], 0.0, "muted: silent");
+        assert!(a[1] > 0.0);
+        assert_eq!(a[3], 0.0, "empty slot: silent");
+    }
+
+    #[test]
+    fn a_non_meter_style_or_switching_off_stops_the_tones() {
+        let (mut e, t0) = levelsim_engine();
+        e.audio_event(AudioEvent::Meter(vec![(key("c1", "m1"), 1.0)]), t0 + ms(400));
+        // slot 0 in the gradient style (no meter): its tone is off, the others go on
+        let fx = with_cfg(&mut e, t0 + ms(500), |c| c.groups[0].slots[0].fader_led = Some(FaderLed { style: FaderStyle::Gradient, ..FaderLed::default() }));
+        assert_eq!(amps(&fx).unwrap().unwrap()[0], 0.0);
+        // switched off: the runner is told to stop, the faders go back to the configured channels
+        let fx = with_cfg(&mut e, t0 + ms(600), |c| c.display.level_sim = false);
+        assert_eq!(amps(&fx), Some(None));
+        let dev = fx.iter().find_map(|f| if let Effect::Controller(ControllerCmd::ApplyDevice(d)) = f { Some(d.clone()) } else { None }).expect("device rewritten");
+        assert_eq!(dev.faders, Config::default().device.faders);
+        // the feasibility test owns the channels: no live tones while it holds them
+        let (mut e, t0) = levelsim_engine();
+        let fx = e.set_levelsim(true, true, Some(FaderStyle::GradientMeter), t0 + ms(700));
+        assert_eq!(amps(&fx), Some(None));
+    }
+
+    #[test]
+    fn level_sim_with_a_routed_simulation_channel_is_rejected() {
+        let mut c = cfg();
+        c.display.level_sim = true;
+        assert!(!c.validate().iter().any(|e| e.contains("level_sim")), "{:?}", c.validate());
+        c.device.routing.insert("music".into(), vec!["headphones".into()]);
+        let errs = c.validate();
+        assert!(errs.iter().any(|e| e.contains("level_sim") && e.contains("music")), "{errs:?}");
+    }
     fn last_slots(fx: &[Effect]) -> Option<Vec<SlotView>> {
         fx.iter().rev().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None })
     }

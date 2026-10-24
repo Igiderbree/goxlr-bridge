@@ -68,6 +68,7 @@ pub struct Shared {
     pub goxlr_resets: AtomicU64,
     pub device_applies: AtomicU64,
     pub levelsim: Mutex<crate::levelsim::LevelSimStatus>,
+    pub levelsim_live: Mutex<crate::levelsim::LiveStatus>,
     pub lan: Mutex<crate::lan::LanStatus>,
     pub sessions: Mutex<crate::netsec::SessionStore>,
     pub login_guard: Mutex<crate::netsec::LoginGuard>,
@@ -97,6 +98,7 @@ struct Core {
     shared: Arc<Shared>,
     controller_tx: Sender<ControllerCmd>,
     audio_tx: Sender<AudioCmd>,
+    levelsim_tx: Sender<Option<[f32; 4]>>,
     dirty: bool,
     last_publish: Instant,
     config_stamp: Option<SystemTime>,
@@ -127,6 +129,9 @@ impl Core {
                     }
                 }
                 Effect::ReloadConfig => self.reload_from_disk(now),
+                Effect::LevelSim(a) => {
+                    let _ = self.levelsim_tx.send(a);
+                }
             }
         }
     }
@@ -187,7 +192,9 @@ impl Core {
         let c = &snap.connections;
         let n = (c.goxlr == ConnState::Connected) as u8 + (c.wavelink == ConnState::Connected) as u8;
         self.shared.link_state.store(n, Ordering::Relaxed);
-        let json = serde_json::json!({ "type": "state", "data": snap }).to_string();
+        let mut data = serde_json::to_value(&snap).unwrap_or_default();
+        data["levelsim"] = serde_json::to_value(self.shared.levelsim_live.lock_ok().clone()).unwrap_or_default();
+        let json = serde_json::json!({ "type": "state", "data": data }).to_string();
         *self.shared.snapshot.write_ok() = json.clone();
         let _ = self.shared.events.send(json);
         self.dirty = false;
@@ -203,7 +210,7 @@ impl Core {
             Msg::StreamdeckClients(_) => "Stream-Deck-Zähler",
             Msg::Log(..) => "Log",
             Msg::LedTest { .. } | Msg::LedTestStop | Msg::LedProbe { .. } => "LED-Test",
-            Msg::LevelSim { .. } | Msg::TestFader { .. } => "Pegelsimulation",
+            Msg::LevelSim { .. } | Msg::TestFader { .. } | Msg::Republish => "Pegelsimulation",
             Msg::Shutdown(_) => "Beenden",
         };
         self.shared.beats.beat(Thread::Core, stage);
@@ -266,6 +273,7 @@ impl Core {
                 let fx = self.engine.test_motor(slot, value, now);
                 self.dispatch(fx, now);
             }
+            Msg::Republish => self.dirty = true,
             Msg::LedTestStop => {
                 let fx = self.engine.led_test_stop(now);
                 self.dispatch(fx, now);
@@ -326,6 +334,7 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let (tx, rx) = mpsc::channel::<Msg>();
     let (ctl_tx, ctl_rx) = mpsc::channel::<ControllerCmd>();
     let (aud_tx, aud_rx) = mpsc::channel::<AudioCmd>();
+    let (ls_tx, ls_rx) = mpsc::channel::<Option<[f32; 4]>>();
     let bus = Bus::new(tx.clone());
     let (events, _) = tokio::sync::broadcast::channel::<String>(256);
 
@@ -345,6 +354,7 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         goxlr_resets: AtomicU64::new(0),
         device_applies: AtomicU64::new(0),
         levelsim: Mutex::new(Default::default()),
+        levelsim_live: Mutex::new(Default::default()),
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),
@@ -369,6 +379,7 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         shared: shared.clone(),
         controller_tx: ctl_tx.clone(),
         audio_tx: aud_tx,
+        levelsim_tx: ls_tx,
         dirty: true,
         last_publish: Instant::now() - PUBLISH_EVERY,
         config_stamp: file_stamp(&store.path),
@@ -387,6 +398,9 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let b = bus.clone();
     let wl_port = cfg.wavelink.port;
     std::thread::Builder::new().name("wavelink".into()).spawn(move || supervise_audio(Box::new(WaveLinkAdapter::new(wl_port)), b, aud_rx))?;
+
+    let ls_shared = shared.clone();
+    std::thread::Builder::new().name("levelsim".into()).spawn(move || crate::levelsim::run_live(ls_shared, ls_rx))?;
 
     let wd_shared = shared.clone();
     std::thread::Builder::new().name("watchdog".into()).spawn(move || watchdog(wd_shared))?;
@@ -427,6 +441,7 @@ pub fn serve_only(explicit_cfg: Option<PathBuf>) -> Result<()> {
         goxlr_resets: AtomicU64::new(0),
         device_applies: AtomicU64::new(0),
         levelsim: Mutex::new(Default::default()),
+        levelsim_live: Mutex::new(Default::default()),
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),

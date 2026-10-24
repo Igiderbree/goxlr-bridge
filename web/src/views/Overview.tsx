@@ -2,9 +2,10 @@ import { useState } from 'preact/hooks';
 import { api, errorLines, type Conn, type LogEntry, type MonitorMode, type MonitoringState, type SlotState } from '../api';
 import { FaderLedBar } from '../components/FaderLedBar';
 import { Meter, PageHeader, Status } from '../components/ui';
+import { previewValue } from '../ledlogic';
 import { notify, useStore, working, writable } from '../store';
 
-function FaderCard({ slot }: { slot: SlotState }) {
+function FaderCard({ slot, sim }: { slot: SlotState; sim: boolean }) {
   const empty = slot.target === null;
   const pct = Math.round((slot.fader / 255) * 100);
   const levelPct = slot.level === null ? null : Math.round(slot.level * 100);
@@ -12,7 +13,7 @@ function FaderCard({ slot }: { slot: SlotState }) {
     <div class={`fader${slot.muted ? ' muted' : ''}${empty ? ' empty' : ''}`} style={{ '--swatch': slot.color ?? undefined } as never}>
       <div class="fader-name" title={slot.name ?? ''}>{empty ? `Slot ${slot.index + 1} (leer)` : slot.name ?? `Slot ${slot.index + 1}`}</div>
       <div class="fader-body">
-        {slot.led && <FaderLedBar state={slot.led} value={slot.fader / 255} label={`LED-Leiste Fader ${slot.index + 1}`} />}
+        {slot.led && <FaderLedBar state={slot.led} value={previewValue(slot.led.style, slot.fader, slot.meter, sim)} label={`LED-Leiste Fader ${slot.index + 1}`} />}
         <div class="fader-track" role="meter" aria-label={`Fader ${slot.index + 1}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
           <div class="fader-fill" style={{ height: `${pct}%` }} />
         </div>
@@ -190,9 +191,18 @@ export function OverviewView() {
                 </select>
               </label>
             </div>
-            <div class="faders" style={{ marginTop: '12px' }}>{snap.slots.map((sl) => <FaderCard key={sl.index} slot={sl} />)}</div>
+            <div class="faders" style={{ marginTop: '12px' }}>{snap.slots.map((sl) => <FaderCard key={sl.index} slot={sl} sim={!!snap.levelsim?.playing} />)}</div>
             <p class="hint" style={{ marginTop: '8px' }}>Links die LED-Leiste, wie sie am Gerät geschrieben ist, rechts die Faderposition. Der Wert darunter ist der Pegel in Wave Link.</p>
           </section>
+          {snap.levelsim?.enabled && !snap.levelsim.playing && (
+            <section class="panel" aria-live="polite">
+              <h2>Pegelanzeige über Ersatzsignal angehalten</h2>
+              <ul class="warn-list" style={{ marginTop: '8px' }}>
+                {(snap.levelsim.problems.length ? snap.levelsim.problems : ['Wird gestartet …']).map((p, i) => (<li key={i}><span class="lv warn">Warnung</span><span class="m">{p}</span></li>))}
+              </ul>
+              <p class="hint">Solange ein Problem besteht, spielt die Bridge keinen Ton; die Leisten zeigen dann keinen Pegel.</p>
+            </section>
+          )}
           <Warnings logs={s.logs} local={!!s.session?.local} />
           <section class="panel">
             <h2>Gedrückte Tasten</h2>

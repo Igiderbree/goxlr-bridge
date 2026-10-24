@@ -6,6 +6,7 @@
 //! and everything stops at once when a check fails.
 
 use crate::app::Shared;
+use crate::audio_helper::AudioHelper;
 use crate::audio_out::{self, Endpoint, Player, CHANNEL_LABELS};
 use crate::model::{DeviceConfig, FaderStyle};
 use crate::util::{LockExt, RwLockExt};
@@ -141,8 +142,8 @@ pub fn windows_facts(endpoints: &[Endpoint; 4]) -> (Vec<(String, String)>, Vec<(
     (defaults, foreign, error)
 }
 
-/// Gathers the live facts for `endpoints`; the Windows part only when `with_windows` (it is slower).
-fn gather(shared: &Shared, endpoints: &[Endpoint; 4], resets_at_start: u64, with_windows: bool) -> SafetyInput {
+/// Gathers the live facts; the Windows part (asked from the audio helper) only when `with_windows`.
+fn gather(shared: &Shared, helper: &mut AudioHelper, resets_at_start: u64, with_windows: bool) -> SafetyInput {
     let mut i = SafetyInput {
         routed: routed_inputs(&shared.config.read_ok().device),
         goxlr_connected: shared.goxlr_connected.load(Ordering::Relaxed),
@@ -150,14 +151,18 @@ fn gather(shared: &Shared, endpoints: &[Endpoint; 4], resets_at_start: u64, with
         ..SafetyInput::default()
     };
     if with_windows {
-        let (defaults, foreign, error) = windows_facts(endpoints);
-        i.defaults = defaults;
-        i.foreign = foreign;
-        i.check_error = error;
+        match helper.facts() {
+            Ok(f) => {
+                i.endpoint_error = f.endpoint_error;
+                i.defaults = f.defaults;
+                i.foreign = f.foreign;
+                i.check_error = f.check_error;
+            }
+            Err(e) => i.check_error = Some(format!("{e:#}")),
+        }
     }
     i
 }
-
 /// Read-only report for `levelsim-check`: what the safety rules see on this machine right now.
 pub fn check_report() -> Result<String, String> {
     let all = audio_out::render_endpoints().map_err(|e| format!("{e:#}"))?;
@@ -220,6 +225,9 @@ pub fn start_test(shared: Arc<Shared>, style: FaderStyle, max_amplitude: f32) ->
         if s.running {
             return Err("Ein Test läuft bereits".into());
         }
+        if shared.config.read_ok().display.level_sim {
+            return Err("Die Pegelanzeige über Ersatzsignal ist eingeschaltet; für den Test bitte zuerst ausschalten".into());
+        }
         *s = LevelSimStatus { running: true, step: "Vorbereitung".into(), ..LevelSimStatus::default() };
     }
     std::thread::Builder::new()
@@ -238,12 +246,14 @@ pub fn start_test(shared: Arc<Shared>, style: FaderStyle, max_amplitude: f32) ->
 }
 
 fn run_test(shared: &Arc<Shared>, style: FaderStyle, max_amp: f32) -> Result<String, String> {
-    let all = audio_out::render_endpoints().map_err(|e| format!("{e:#}"))?;
-    let eps = audio_out::pick_channel_endpoints(&all).map_err(|e| format!("{e:#}"))?;
+    note(shared, "Audio-Hilfsprozess starten");
+    // dropping the helper (any return below) closes its stdin: every tone stops
+    let mut helper = AudioHelper::spawn().map_err(|e| format!("{e:#}"))?;
+    let h = &mut helper;
     let resets0 = shared.goxlr_resets.load(Ordering::Relaxed);
 
     note(shared, "Sicherheitsprüfung vor dem Start");
-    let pre = evaluate(&gather(shared, &eps, resets0, true));
+    let pre = evaluate(&gather(shared, h, resets0, true));
     if !pre.is_empty() {
         return Err(fail(shared, &pre));
     }
@@ -260,34 +270,33 @@ fn run_test(shared: &Arc<Shared>, style: FaderStyle, max_amp: f32) -> Result<Str
         std::thread::sleep(Duration::from_millis(50));
     }
     std::thread::sleep(Duration::from_millis(1500));
-    let post = evaluate(&gather(shared, &eps, resets0, true));
+    let post = evaluate(&gather(shared, h, resets0, true));
     if !post.is_empty() {
         return Err(fail(shared, &post));
     }
     note(shared, "Routing von Game, Chat, Music, Sample ist leer (geprüft), GoXLR bestätigt, kein Standardgerät, kein fremdes Audio");
 
     let mut summary = Vec::new();
-    for (i, ep) in eps.iter().enumerate() {
-        let label = CHANNEL_LABELS[i];
+    for (i, label) in CHANNEL_LABELS.iter().enumerate() {
         note(shared, format!("Kanal {label} (Fader {}): Stufen, beobachte die LED-Leiste von Fader {}", i + 1, i + 1));
-        let player = Player::start(ep, TONE_HZ).map_err(|e| format!("{e:#}"))?;
+        h.start(i).map_err(|e| format!("{e:#}"))?;
         let mut peak_seen = 0f32;
         for amp in STAGES.into_iter().filter(|a| *a <= max_amp + 1e-6) {
-            player.set_amplitude(amp);
+            h.set_amplitude(i, amp).map_err(|e| format!("{e:#}"))?;
             note(shared, format!("{label}: Amplitude {amp} ({:.0} dBFS)", 20.0 * amp.log10()));
-            watch(shared, &eps, resets0, Duration::from_millis(800), || {
-                peak_seen = peak_seen.max(audio_out::peak(&ep.id).unwrap_or(0.0));
+            watch(shared, h, resets0, Duration::from_millis(800), |h| {
+                peak_seen = peak_seen.max(h.peak(i).unwrap_or(0.0));
             })?;
         }
-        player.set_amplitude(0.0);
-        watch(shared, &eps, resets0, Duration::from_millis(500), || {})?;
+        h.set_amplitude(i, 0.0).map_err(|e| format!("{e:#}"))?;
+        watch(shared, h, resets0, Duration::from_millis(500), |_| {})?;
         let sweep_amp = 0.1f32.min(max_amp);
         note(shared, format!("{label}: Fader fährt bei konstantem Signal (Amplitude {sweep_amp}) von 100 % auf 0 % und zurück"));
-        player.set_amplitude(sweep_amp);
+        h.set_amplitude(i, sweep_amp).map_err(|e| format!("{e:#}"))?;
         let sweep_start = Instant::now();
         let mut last_step = Instant::now() - Duration::from_secs(1);
         while sweep_start.elapsed() < Duration::from_millis(5200) {
-            watch(shared, &eps, resets0, Duration::from_millis(40), || {})?;
+            watch(shared, h, resets0, Duration::from_millis(40), |_| {})?;
             if last_step.elapsed() >= Duration::from_millis(80) {
                 last_step = Instant::now();
                 let t = sweep_start.elapsed().as_secs_f32();
@@ -296,28 +305,30 @@ fn run_test(shared: &Arc<Shared>, style: FaderStyle, max_amp: f32) -> Result<Str
             }
         }
         let _ = shared.tx.send(crate::adapters::Msg::TestFader { slot: i, value: 255 });
-        player.set_amplitude(0.0);
-        watch(shared, &eps, resets0, Duration::from_millis(400), || {})?;
-        player.stop().map_err(|e| format!("{e:#}"))?;
+        h.set_amplitude(i, 0.0).map_err(|e| format!("{e:#}"))?;
+        watch(shared, h, resets0, Duration::from_millis(400), |_| {})?;
+        h.stop(i).map_err(|e| format!("{e:#}"))?;
         summary.push(format!("{label}: Windows-Endpunkt meldete höchstens {peak_seen:.3}"));
     }
+    let _ = h.stop_all();
     note(shared, "Test beendet, Konfiguration wird wiederhergestellt");
     Ok(format!("Test beendet. {}", summary.join("; ")))
 }
 
-/// Waits `d` while checking the cheap facts every 100 ms and the Windows facts every second;
-/// the first problem ends the wait with an error (the caller drops the player, which silences it).
-fn watch(shared: &Arc<Shared>, eps: &[Endpoint; 4], resets0: u64, d: Duration, mut each: impl FnMut()) -> Result<(), String> {
+/// Waits `d` while checking the cheap facts every 40 ms and the Windows facts every second;
+/// the first problem silences every tone and ends the wait with an error.
+fn watch(shared: &Arc<Shared>, h: &mut AudioHelper, resets0: u64, d: Duration, mut each: impl FnMut(&mut AudioHelper)) -> Result<(), String> {
     let end = Instant::now() + d;
     let mut last_windows = Instant::now();
     loop {
-        each();
+        each(h);
         let windows = last_windows.elapsed() >= Duration::from_secs(1);
         if windows {
             last_windows = Instant::now();
         }
-        let p = evaluate(&gather(shared, eps, resets0, windows));
+        let p = evaluate(&gather(shared, h, resets0, windows));
         if !p.is_empty() {
+            let _ = h.stop_all();
             return Err(fail(shared, &p));
         }
         let now = Instant::now();
@@ -325,6 +336,187 @@ fn watch(shared: &Arc<Shared>, eps: &[Endpoint; 4], resets0: u64, d: Duration, m
             return Ok(());
         }
         std::thread::sleep((end - now).min(Duration::from_millis(40)));
+    }
+}
+// ---------------------------------------------------------------- live operation
+
+/// What the live level simulation is doing (snapshot field `levelsim`, Übersicht).
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
+pub struct LiveStatus {
+    pub enabled: bool,
+    pub playing: bool,
+    pub problems: Vec<String>,
+}
+
+/// After a GoXLR reset its routing is unknown until the bridge has written the device section
+/// again. Pure, so it can be tested.
+#[derive(Debug, Default)]
+pub struct ResetGate {
+    resets_seen: u64,
+    /// `device_applies` at the moment the reset was noticed; open again once it moved on.
+    applies_at_reset: Option<u64>,
+}
+
+impl ResetGate {
+    pub fn new(resets: u64) -> ResetGate {
+        ResetGate { resets_seen: resets, applies_at_reset: None }
+    }
+
+    /// True while a reset has not been answered by a new write of the device section.
+    pub fn blocked(&mut self, resets: u64, applies: u64) -> bool {
+        if resets != self.resets_seen {
+            self.resets_seen = resets;
+            self.applies_at_reset = Some(applies);
+        }
+        match self.applies_at_reset {
+            Some(a) if a == applies => true,
+            _ => {
+                self.applies_at_reset = None;
+                false
+            }
+        }
+    }
+}
+
+fn set_live(shared: &Shared, status: LiveStatus) {
+    let changed = {
+        let mut s = shared.levelsim_live.lock_ok();
+        let changed = *s != status;
+        *s = status;
+        changed
+    };
+    if changed {
+        let _ = shared.tx.send(crate::adapters::Msg::Republish);
+    }
+}
+
+/// The live runner (own thread): receives the amplitudes from the core (`None` = off), keeps the
+/// audio helper and the four tones, and checks the safety rules all the time: the cheap ones every
+/// 100 ms, the Windows ones every second. Any problem silences every tone at once.
+pub fn run_live(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<Option<[f32; 4]>>) {
+    use std::sync::mpsc::RecvTimeoutError;
+    let mut want: Option<[f32; 4]> = None;
+    let mut helper: Option<AudioHelper> = None;
+    let mut playing = false;
+    let mut sent = [f32::NAN; 4];
+    let mut windows = SafetyInput::default();
+    let mut last_windows: Option<Instant> = None;
+    let mut retry_at: Option<Instant> = None;
+    let mut gate = ResetGate::new(shared.goxlr_resets.load(Ordering::Relaxed));
+    let mut reported: Vec<String> = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(v) => {
+                want = v;
+                while let Ok(v) = rx.try_recv() {
+                    want = v;
+                }
+            }
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => break,
+        }
+        let Some(amps) = want else {
+            if helper.take().is_some() {
+                shared.add_log(crate::engine::LogLevel::Info, "Pegelanzeige über Ersatzsignal: aus".into());
+            }
+            playing = false;
+            reported.clear();
+            last_windows = None;
+            set_live(&shared, LiveStatus::default());
+            continue;
+        };
+        let problems = (|| -> Vec<Problem> {
+            if helper.is_none() {
+                if retry_at.is_some_and(|t| Instant::now() < t) {
+                    return vec![Problem::CheckFailed("Audio-Hilfsprozess wird neu gestartet".into())];
+                }
+                match AudioHelper::spawn() {
+                    Ok(h) => helper = Some(h),
+                    Err(e) => {
+                        retry_at = Some(Instant::now() + Duration::from_secs(5));
+                        return vec![Problem::CheckFailed(format!("{e:#}"))];
+                    }
+                }
+            }
+            let h = helper.as_mut().unwrap();
+            if last_windows.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                last_windows = Some(Instant::now());
+                windows = SafetyInput::default();
+                match h.facts() {
+                    Ok(f) => {
+                        windows.endpoint_error = f.endpoint_error;
+                        windows.defaults = f.defaults;
+                        windows.foreign = f.foreign;
+                        windows.check_error = f.check_error;
+                    }
+                    Err(e) => {
+                        helper = None;
+                        retry_at = Some(Instant::now() + Duration::from_secs(5));
+                        return vec![Problem::CheckFailed(format!("{e:#}"))];
+                    }
+                }
+            }
+            let input = SafetyInput {
+                routed: routed_inputs(&shared.config.read_ok().device),
+                goxlr_connected: shared.goxlr_connected.load(Ordering::Relaxed),
+                goxlr_reset: gate.blocked(shared.goxlr_resets.load(Ordering::Relaxed), shared.device_applies.load(Ordering::Relaxed)),
+                ..windows.clone()
+            };
+            evaluate(&input)
+        })();
+
+        if !problems.is_empty() {
+            if playing {
+                if let Some(h) = helper.as_mut() {
+                    if h.stop_all().is_err() {
+                        helper = None; // dropping it closes stdin: the helper silences itself
+                    }
+                }
+                playing = false;
+                sent = [f32::NAN; 4];
+            }
+            let msgs: Vec<String> = problems.iter().map(Problem::message).collect();
+            if msgs != reported {
+                shared.add_log(crate::engine::LogLevel::Warn, format!("Pegelanzeige über Ersatzsignal angehalten: {}", msgs.join("; ")));
+                reported = msgs.clone();
+            }
+            set_live(&shared, LiveStatus { enabled: true, playing: false, problems: msgs });
+            continue;
+        }
+
+        let h = helper.as_mut().unwrap();
+        let mut result: anyhow::Result<()> = Ok(());
+        if !playing {
+            result = (0..4).try_for_each(|i| h.start(i));
+            if result.is_ok() {
+                playing = true;
+                sent = [f32::NAN; 4];
+                shared.add_log(crate::engine::LogLevel::Info, "Pegelanzeige über Ersatzsignal läuft (Game, Chat, Music, Sample; nirgendwohin geroutet)".into());
+                reported.clear();
+            }
+        }
+        if result.is_ok() {
+            for i in 0..4 {
+                if (sent[i] - amps[i]).abs() > 0.0001 || sent[i].is_nan() {
+                    if let Err(e) = h.set_amplitude(i, amps[i]) {
+                        result = Err(e);
+                        break;
+                    }
+                    sent[i] = amps[i];
+                }
+            }
+        }
+        match result {
+            Ok(()) => set_live(&shared, LiveStatus { enabled: true, playing: true, problems: Vec::new() }),
+            Err(e) => {
+                helper = None;
+                playing = false;
+                retry_at = Some(Instant::now() + Duration::from_secs(5));
+                let msg = format!("Audio-Hilfsprozess: {e:#}");
+                shared.add_log(crate::engine::LogLevel::Warn, format!("Pegelanzeige über Ersatzsignal angehalten: {msg}"));
+                set_live(&shared, LiveStatus { enabled: true, playing: false, problems: vec![msg] });
+            }
+        }
     }
 }
 
@@ -446,5 +638,16 @@ mod tests {
         assert!(d.routing.contains_key("mic") && d.routing.contains_key("system"), "other routing is untouched");
         let cfg = crate::config::resolve(&d).expect("the result must be a valid device section");
         assert_eq!(cfg.faders.len(), 4);
+    }
+
+    #[test]
+    fn after_a_reset_the_gate_stays_closed_until_the_device_section_was_written_again() {
+        let mut g = ResetGate::new(3);
+        assert!(!g.blocked(3, 10), "no reset, open");
+        assert!(g.blocked(4, 10), "reset noticed");
+        assert!(g.blocked(4, 10), "still no new write");
+        assert!(!g.blocked(4, 11), "written again: open");
+        assert!(!g.blocked(4, 11));
+        assert!(g.blocked(5, 11), "the next reset closes it again");
     }
 }

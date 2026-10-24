@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { FaderLed, LedTemplate } from './api';
 import {
   BUILTIN_TEMPLATES, addTemplate, applyTemplate, colourAt, defaultLed, ledColours, ledOrigin, quantise, removeTemplate,
-  renameTemplate, resolveLed, segments, validateLed, validateStops,
+  previewValue, renameTemplate, resolveLed, segments, validateLed, validateStops,
 } from './ledlogic';
 
 const GYR = [{ pos: 0, color: '#00FF00' }, { pos: 0.5, color: '#FFFF00' }, { pos: 1, color: '#FF0000' }];
@@ -98,7 +98,7 @@ describe('Segmente', () => {
 
 describe('Vorlagen', () => {
   it('fertige Vorlagen sind gültig und kopieren beim Anwenden', () => {
-    expect(BUILTIN_TEMPLATES.length).toBe(6);
+    expect(BUILTIN_TEMPLATES.length).toBe(8);
     for (const t of BUILTIN_TEMPLATES) expect(validateLed(t.led)).toEqual([]);
     const t = BUILTIN_TEMPLATES[1]!;
     const copy = applyTemplate(t);
@@ -117,5 +117,25 @@ describe('Vorlagen', () => {
     expect(list.map((t) => t.id)).toEqual(['t2']);
     list = addTemplate(list, 'Drei', defaultLed());
     expect(list.map((t) => t.id)).toEqual(['t2', 't1']);
+  });
+});
+
+describe('Pegelanzeige über Ersatzsignal', () => {
+  it('Vorschau: Pegel-Stile zeigen bei laufender Simulation den Pegel nach dem Fader, sonst die Position', () => {
+    expect(previewValue('gradient_meter', 255, 0.8, true)).toBeCloseTo(0.8);
+    expect(previewValue('gradient_meter', 0, 0.8, true)).toBe(0); // Fader unten: kein Balken
+    expect(previewValue('meter', 255, null, true)).toBe(0);
+    expect(previewValue('gradient_meter', 128, 0.8, false)).toBeCloseTo(128 / 255); // Simulation aus: Position
+    expect(previewValue('gradient', 128, 0.8, true)).toBeCloseTo(128 / 255); // kein Pegel-Stil: Position
+  });
+  it('Vorlagen „Aussteuerung“: Pegel-Stil, unten Grün, oben Rot bzw. einfarbig', () => {
+    const gr = BUILTIN_TEMPLATES.find((t) => t.id === 'builtin-meter-gr')!;
+    expect(gr.led.style).toBe('gradient_meter');
+    expect(validateLed(gr.led)).toEqual([]);
+    const c = ledColours(gr.led, '#123456', 0);
+    expect(c).toEqual({ one: '#00FF00', two: '#FF0000' });
+    const solid = BUILTIN_TEMPLATES.find((t) => t.id === 'builtin-meter-solid')!;
+    expect(solid.led.style).toBe('gradient_meter');
+    expect(ledColours(solid.led, '#123456', 0.7)).toEqual({ one: '#123456', two: '#123456' });
   });
 });

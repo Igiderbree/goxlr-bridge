@@ -59,6 +59,16 @@ Die Bridge ändert die Windows-Firewall nie. Standard ist aus; lokal ändert sic
 Hinweis: reines HTTP (kein TLS), nur im Heimnetz; von außen nur per VPN, nie per Portfreigabe.
 Gegenprobe ohne Gerät: `tools\lantest.ps1` (siehe Kopf des Skripts; braucht `serve-only` mit eigenem Config-Ordner).
 
+### Pegelanzeige über Ersatzsignal (Teil A)
+Voraussetzung: Windows-Standardgerät ist kein `Game|Chat|Music|Sample (… GoXLR)` (bei dir erledigt).
+1. Bridge neu bauen und starten: Tray, rechter Klick, Beenden; dann
+   `cd <Projektordner>; cargo build --release; .\target\release\goxlr-bridge.exe run`
+2. `http://127.0.0.1:47800/#/licht` → **Pegelanzeige über Ersatzsignal** einschalten, **Vorlage „Aussteuerung“ als Standard** (oder „Einfarbig“) klicken, **Speichern**.
+3. Musik in Wave Link abspielen: die Leiste des Faders, der diesen Kanal steuert, springt mit; Fader runter = kürzer.
+4. Gruppe wechseln (Taste/Stream Deck/Übersicht): kein stehenbleibender alter Pegel, die Leisten folgen den neuen Kanälen. Leerer Slot = keine Anzeige.
+5. Gegenprobe Sicherheit: in Windows `Chat (… GoXLR)` als Standardgerät wählen → innerhalb ~1 s Stille, Warnung in der Übersicht und im Log; zurückstellen → läuft wieder.
+6. Ausschalten: Schalter aus, Speichern → Fader liegen wieder auf den konfigurierten Kanälen.
+Bekannt: Der Stil `meter` färbt am Gerät nur die ganze Leiste, `gradient_meter` zeigt den Balken. Die Vorschau in der Oberfläche ist eine Näherung.
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

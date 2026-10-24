@@ -522,11 +522,14 @@ pub struct Display {
     pub fader_led: FaderLed,
     /// Swap colour 1 / colour 2 on the device (in case the bar shows them the other way round).
     pub fader_led_swap: bool,
+    /// "Pegelanzeige über Ersatzsignal": a quiet tone on Game/Chat/Music/Sample (routed nowhere)
+    /// follows the Wave Link level of each slot so that the meter-style LED bars jump with it.
+    pub level_sim: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false }
+        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false, level_sim: false }
     }
 }
 
@@ -705,6 +708,12 @@ impl Config {
             e.push("network.session_hours muss 1..168 sein".into());
         }
         self.display.fader_led.validate("display.fader_led", &mut e);
+        if self.display.level_sim {
+            let routed = crate::levelsim::routed_inputs(&self.device);
+            if !routed.is_empty() {
+                e.push(format!("display.level_sim: die Ersatzsignal-Kanäle {} dürfen im GoXLR-Routing nirgendwohin geroutet sein", routed.join(", ")));
+            }
+        }
         let mut tids = BTreeSet::new();
         if self.led_templates.len() > 50 {
             e.push("led_templates: höchstens 50 Vorlagen".into());

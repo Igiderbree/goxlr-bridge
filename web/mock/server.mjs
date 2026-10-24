@@ -51,7 +51,7 @@ let config = {
     neutral_effects: true,
   },
   display: {
-    brightness: 80, scribble: 'name', fader_led_swap: false,
+    brightness: 80, scribble: 'name', fader_led_swap: false, level_sim: false,
     fader_led: { style: 'gradient', mode: 'static', source: 'position', stops: [{ pos: 0, color: '#00FF00' }, { pos: 1, color: '#FF0000' }] },
   },
   led_templates: [
@@ -213,7 +213,7 @@ function snapshot() {
     if (!target || !s) return { index: i, name: null, color: null, target: null, level: null, fader: faders[i], muted: false, touched: touched[i], led: ledFor(g, s, i, null) };
     const name = s.name || matrix.channels.find((c) => c.id === channel)?.name || matrix.mixes.find((m) => m.id === mix)?.name || null;
     const y = evalCurve(s.curve, faders[i] / 255);
-    return { index: i, name, color: s.color ?? g.color, target, level: s.min + y * (s.max - s.min), fader: faders[i], muted: !!muted[i], touched: touched[i], led: ledFor(g, s, i, s.min + y * (s.max - s.min)) };
+    return { index: i, name, color: s.color ?? g.color, target, level: s.min + y * (s.max - s.min), fader: faders[i], muted: !!muted[i], touched: touched[i], led: ledFor(g, s, i, s.min + y * (s.max - s.min)), meter: 0.55 + 0.35 * Math.abs(Math.sin(Date.now() / 700 + i)) };
   });
   return {
     connections: { goxlr: 'connected', wavelink: 'connected', streamdeck_clients: [...clients].filter((c) => c.sd).length },
@@ -223,6 +223,11 @@ function snapshot() {
     slots,
     buttons_pressed: pressed,
     matrix,
+    levelsim: config.display.level_sim
+      ? (process.env.MOCK_LEVELSIM === 'problem'
+        ? { enabled: true, playing: false, problems: ['Chat (2- TC-HELICON GoXLR) ist das Windows-Standardgerät (Standard); es darf nicht verwendet werden'] }
+        : { enabled: true, playing: true, problems: [] })
+      : { enabled: false, playing: false, problems: [] },
   };
 }
 

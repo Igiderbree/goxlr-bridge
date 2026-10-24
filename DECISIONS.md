@@ -174,3 +174,12 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - **mDNS** (`mdns-sd`) optional, nur solange der Zugriff an ist; Name `<mdns_name>.local`, wird in die Host-Liste aufgenommen.
 - **Entwicklungshilfe** `serve-only --config <Datei>`: nur API/UI/Netz ohne Gerät, eigener Ordner und Ports; so ließ sich alles live prüfen, ohne die laufende Bridge zu stören (`tools\lantest.ps1`).
 - Bekannte Grenze: die Reihenfolge „erst nach dem Pegel-Test“ wurde so gelesen, dass die Test-Infrastruktur (Phase A) fertig ist; Phase B (Pegelfolge-Funktion) wartet auf die Beobachtungen und ist unberührt.
+
+## D28 Pegelanzeige über Ersatzsignal: gebaut (Runde 4)
+
+- **Beobachtung** (Gerät, Firmware 1.4.3): nur der Stil `gradient_meter` zeigt einen springenden Balken, `meter` färbt die ganze Leiste; gemessen wird **nach dem Fader**. Daher keine Fader-Korrektur in der Amplitude, Vorlagen „Aussteuerung“ im Stil `gradient_meter` (Grün/Rot statisch, oder einfarbig, weil der Nutzer am Ende eher einen einfarbigen Ausschlag möchte).
+- **Audio im Hilfsprozess**: WASAPI aus dem Bridge-Prozess hing (Treiber-DLL im selben Prozess). Ein Kindprozess (`audio-helper`) mit stdin/stdout-Protokoll trennt Ton und Gerätesteuerung; endet die Bridge, schließt stdin und der Ton endet mit. Kein zusätzlicher Dienst, kein offener Port.
+- **Amplitude** = Wave-Link-dB, verschoben so, dass 0 dBFS in Wave Link auf -14 dBFS (getestete Obergrenze) landet. Hart begrenzt bleibt es bei 0,25 im Player.
+- **Quellenwechsel**: 150 ms Stille, Meterwerte nicht mehr abonnierter Ziele werden verworfen, damit nach einem Gruppenwechsel nie der alte Pegel stehen bleibt.
+- **Sicherheit** unverändert streng: Start erst nach bestandener Prüfung, Verstoß = sofort Stille + Warnung (Log, Übersicht), automatisch weiter, wenn alles wieder passt; nach GoXLR-Reset erst nach erneutem Schreiben der Gerätekonfiguration. Einschalten wird abgelehnt, solange einer der vier Kanäle geroutet ist.
+- **Vorschau** in der Oberfläche ist eine Näherung (Wave-Link-Meter × Faderposition); maßgeblich ist das Gerät.

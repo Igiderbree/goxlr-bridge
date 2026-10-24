@@ -84,7 +84,7 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
    "volumes": {"system":255,"mic":255,"headphones":100},
    "faders": ["line_in","console","sample","music"]
  },
- "display": {"brightness": 100, "scribble": "name", "fader_led": FaderLed, "fader_led_swap": false},
+ "display": {"brightness": 100, "scribble": "name", "fader_led": FaderLed, "fader_led_swap": false, "level_sim": false},
  "led_templates": [],
  "monitoring": {"mic_channel":"Chat Mic (2- TC-HELICON GoXLR)","monitor_mix":"Personal Mix","mode":"wavelink",
                 "trim_db":0.0,"curve":{"type":"linear"},"saved_muted":null,"user_mute":false},
@@ -134,6 +134,11 @@ Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position
 - Konfiguration: `groups[].fader_led`, `groups[].slots[].fader_led` (jeweils `null` = erben), `display.fader_led` (Standard), `display.fader_led_swap` (bool: Farbe 1/2 vertauschen, falls die Hardware sie andersherum zeigt), `led_templates`: `[{"id":"t1","name":"Mein Verlauf","led":FaderLed}]` (eigene Vorlagen; fertige Vorlagen liefert die Oberfläche selbst).
 - Snapshot je Slot: `"led": {"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"}` = was gerade an das Gerät geschrieben ist (für die Live-Darstellung: Balken bis `fader`/255, Farben je nach Stil).
 - `POST /api/led/test` Body `{"slot":0,"led":FaderLed,"sweep":true}`: zeigt die Darstellung 12 s lang am Gerät (überschreibt die Konfiguration des Slots nur vorübergehend); mit `sweep` fährt der Motorfader dabei 0 -> 100 % -> 0 und danach auf seine Position zurück. `DELETE /api/led/test` beendet den Test sofort. Antwort `{"ok":true}`; `422` bei ungültigem `led`.
+### Pegelanzeige über Ersatzsignal (`display.level_sim`)
+- `display.level_sim` (bool, Standard `false`): Fader 1-4 liegen fest auf den GoXLR-Kanälen Game, Chat, Music, Sample, die nirgendwohin geroutet sind; je Fader spielt die Bridge einen leisen 60-Hz-Ton, dessen Amplitude dem Wave-Link-Pegel des Slot-Ziels folgt. Nur Slots mit Pegel-Stil (`meter`, empfohlen `gradient_meter`) bekommen einen Ton. Validierung: eingeschaltet nur, wenn `device.routing` für `game`, `chat`, `music`, `sample` leer ist (422 sonst).
+- Snapshot: `slots[].meter` (0..1 = -60..0 dBFS, `null` wenn nicht abonniert) und `levelsim` = `{enabled, playing, problems[]}`; `problems` nennt die verletzte Sicherheitsregel (dann ist der Ton aus).
+- Vorlagen der Oberfläche: „Aussteuerung (unten Grün, oben Rot)“ und „Aussteuerung einfarbig“, beide `gradient_meter`, statisch.
+
 ### Snapshot (`GET /api/state` und WebSocket `state`)
 ```json
 {
@@ -145,8 +150,9 @@ Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position
  "slots": [
    {"index":0,"name":"Chat","color":"#3B82F6","target":{"kind":"cell","channel":"..","mix":".."},
     "level":0.82,"fader":210,"muted":false,"touched":false,
-    "led":{"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"}}
+    "led":{"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"},"meter":0.62}
  ],
+ "levelsim": {"enabled":true,"playing":true,"problems":[]},
  "buttons_pressed": ["Fader1Mute"],
  "matrix": {
    "channels":[{"id":"..","name":"Music","type":"Software","level":1.0,"muted":false,

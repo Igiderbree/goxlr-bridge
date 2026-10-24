@@ -87,7 +87,7 @@ export interface Config {
     /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
     neutral_effects: boolean;
   };
-  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean };
+  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean };
   led_templates: LedTemplate[];
   monitoring: {
     /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */
@@ -117,6 +117,15 @@ export interface SlotState {
   touched: boolean;
   /** Was gerade an das Gerät geschrieben ist. */
   led?: LedState;
+  /** Wave-Link-Pegel des Ziels (0..1 = -60..0 dBFS), solange die Bridge ihn abonniert. */
+  meter?: number | null;
+}
+
+/** Pegelanzeige über Ersatzsignal (Snapshot-Feld `levelsim`). */
+export interface LevelSimLive {
+  enabled: boolean;
+  playing: boolean;
+  problems: string[];
 }
 
 export interface LedState {
@@ -170,6 +179,7 @@ export interface Snapshot {
   slots: SlotState[];
   buttons_pressed: string[];
   matrix: Matrix;
+  levelsim?: LevelSimLive;
 }
 
 export interface LogEntry {

@@ -105,6 +105,16 @@ export function ledColours(led: FaderLed, base: string | null | undefined, value
 export const styleHasGradient = (s: FaderStyle) => s === 'gradient' || s === 'gradient_meter';
 export const styleIsMeter = (s: FaderStyle) => s === 'meter' || s === 'gradient_meter';
 
+/**
+ * Balkenlänge der Vorschau: bei Pegel-Stilen und laufender Pegelanzeige über Ersatzsignal der
+ * Wave-Link-Pegel nach dem Fader (der GoXLR misst nach dem Fader; Näherung), sonst die Faderposition.
+ */
+export function previewValue(style: FaderStyle, fader: number, meter: number | null | undefined, simPlaying: boolean): number {
+  const pos = Math.min(1, Math.max(0, fader / 255));
+  if (!styleIsMeter(style) || !simPlaying) return pos;
+  return Math.min(1, Math.max(0, (meter ?? 0) * pos));
+}
+
 export interface Segment {
   color: string;
   lit: boolean;
@@ -142,6 +152,8 @@ export const BUILTIN_TEMPLATES: BuiltinTemplate[] = [
   { id: 'builtin-gyr-level', name: 'Grün-Gelb-Rot (relativ, nach Pegel)', led: { style: 'two_colour', mode: 'relative', source: 'level', stops: GYR.map((s) => ({ ...s })) } },
   { id: 'builtin-green-red', name: 'Grün nach Rot (statisch)', led: { style: 'gradient', mode: 'static', source: 'position', stops: [S(0, '#00FF00'), S(1, '#FF0000')] } },
   { id: 'builtin-blue-red', name: 'Blau nach Rot (statisch)', led: { style: 'gradient', mode: 'static', source: 'position', stops: [S(0, '#0000FF'), S(1, '#FF0000')] } },
+  { id: 'builtin-meter-gr', name: 'Aussteuerung (unten Grün, oben Rot)', led: { style: 'gradient_meter', mode: 'static', source: 'position', stops: [S(0, '#00FF00'), S(1, '#FF0000')] } },
+  { id: 'builtin-meter-solid', name: 'Aussteuerung einfarbig (Slot-/Gruppenfarbe)', led: { style: 'gradient_meter', mode: 'static', source: 'position', stops: [] } },
   { id: 'builtin-cold-warm', name: 'Kalt nach Warm (relativ)', led: { style: 'two_colour', mode: 'relative', source: 'position', stops: [S(0, '#2E6BFF'), S(0.5, '#FFFFFF'), S(1, '#FF8A00')] } },
 ];
 

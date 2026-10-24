@@ -2,6 +2,7 @@ mod adapters;
 mod api;
 mod api_net;
 mod app;
+mod audio_helper;
 mod audio_out;
 mod autostart;
 mod config;
@@ -65,6 +66,9 @@ fn main() -> Result<()> {
     let explicit_cfg = args.iter().position(|a| a == "--config").and_then(|i| args.get(i + 1)).map(PathBuf::from);
     if cmd == "run" {
         return app::run(explicit_cfg);
+    }
+    if cmd == "audio-helper" {
+        return audio_helper::serve();
     }
     if cmd == "serve-only" {
         return app::serve_only(explicit_cfg);

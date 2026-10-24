@@ -36,6 +36,8 @@ pub enum Msg {
     TestFader { slot: usize, value: u8 },
     /// Hardware probe of one fader's LED colour slots (API `POST /api/led/probe`).
     LedProbe { fader: usize },
+    /// The level simulation runner changed its status: publish a new snapshot.
+    Republish,
     /// Clean exit: the core undoes what the monitoring mode owns, then acknowledges.
     Shutdown(Sender<()>),
 }

@@ -318,3 +318,5 @@ td.ua { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space
 }
 
 .check.field { flex-direction: row; align-items: center; }
+
+.warn-text { color: var(--warn, #d97706); }
