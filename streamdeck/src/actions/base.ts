@@ -1,9 +1,10 @@
-import { SingletonAction, type Action, type DialRotateEvent, type KeyDownEvent, type DialDownEvent, type WillAppearEvent, type WillDisappearEvent, type DidReceiveSettingsEvent } from "@elgato/streamdeck";
+import streamDeck, { SingletonAction, type Action, type DialRotateEvent, type KeyDownEvent, type DialDownEvent, type WillAppearEvent, type WillDisappearEvent, type DidReceiveSettingsEvent } from "@elgato/streamdeck";
 import type { JsonObject } from "@elgato/utils";
 
 import { bridge } from "../bridge.js";
-import { dialView, groupKeyView, renderKeySvg, simpleKeyView, slotKeyView, buildAction, slotIndex, type KeyView } from "../logic/view.js";
-import type { ActionDef, BridgeAction } from "../logic/types.js";
+import { httpUrl } from "../logic/url.js";
+import { bridgeStatusView, dialView, groupKeyView, monitoringKeyView, monitoringPress, renderBridgeSvg, renderKeySvg, simpleKeyView, slotIndex, viewToggleKeyView, type KeyView } from "../logic/view.js";
+import type { BridgeAction } from "../logic/types.js";
 
 /** Alle sichtbaren Instanzen aller Aktionen; wird bei Zustandsaenderung neu gezeichnet. */
 const registry = new Set<BridgeActionBase<JsonObject>>();
@@ -89,41 +90,43 @@ export abstract class GroupSelectBase extends KeyActionBase<GroupSettings> {
 	}
 }
 
-export type SlotSettings = { slot?: string | number };
-
-export abstract class SlotMuteBase extends KeyActionBase<SlotSettings> {
-	protected view(s: SlotSettings): KeyView {
-		return slotKeyView(bridge.connected, s.slot, bridge.snapshot);
+export class ViewToggleBase extends KeyActionBase<JsonObject> {
+	protected view(): KeyView {
+		return viewToggleKeyView(bridge.connected, bridge.groups, "Zeile / Spalte", bridge.snapshot);
 	}
-	protected trigger(s: SlotSettings): BridgeAction {
-		return { type: "slot.mute.toggle", slot: slotIndex(s.slot) };
+	protected trigger(): BridgeAction {
+		return { type: "view.toggle" };
 	}
 }
 
-export type AnySettings = { actionType?: string; params?: JsonObject; label?: string };
+export type MonitoringSettings = { press?: string };
 
-let actionDefs: ActionDef[] = [];
-export async function loadActionDefs(): Promise<ActionDef[]> {
-	try {
-		actionDefs = await bridge.fetchActions();
-	} catch {
-		/* alte Liste behalten */
+export abstract class MonitoringBase extends KeyActionBase<MonitoringSettings> {
+	protected view(): KeyView {
+		return monitoringKeyView(bridge.connected, bridge.snapshot);
 	}
-	return actionDefs;
-}
-
-export abstract class AnyActionBase extends KeyActionBase<AnySettings> {
-	protected view(s: AnySettings): KeyView {
-		const def = actionDefs.find((d) => d.type === s.actionType);
-		const title = s.label?.trim() || def?.label || s.actionType || "Action";
-		return simpleKeyView(bridge.connected, title, "action");
-	}
-	protected async trigger(s: AnySettings): Promise<BridgeAction | null> {
-		if (!actionDefs.length) await loadActionDefs();
-		return buildAction(actionDefs, s.actionType, s.params);
+	protected trigger(s: MonitoringSettings): BridgeAction {
+		return { type: "monitoring.mode", mode: monitoringPress(s.press) };
 	}
 }
 
+export abstract class BridgeStatusBase extends BridgeActionBase<JsonObject> {
+	protected async draw(action: Action<JsonObject>): Promise<void> {
+		if (!action.isKey()) return;
+		await action.setTitle("");
+		await action.setImage(renderBridgeSvg(bridgeStatusView(bridge.connected, bridge.snapshot)));
+	}
+	protected trigger(): null {
+		return null;
+	}
+	override async onKeyDown(ev: KeyDownEvent<JsonObject>): Promise<void> {
+		try {
+			await streamDeck.system.openUrl(httpUrl(bridge.currentPort, "/"));
+		} catch {
+			await ev.action.showAlert();
+		}
+	}
+}
 export type DialSettings = { slot?: string | number; step?: string | number };
 
 export abstract class DialBase extends BridgeActionBase<DialSettings> {
@@ -150,5 +153,4 @@ export abstract class DialBase extends BridgeActionBase<DialSettings> {
 		if (!ok) await ev.action.showAlert();
 	}
 }
-
 

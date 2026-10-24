@@ -1,4 +1,5 @@
 // Mock der goxlr-bridge-API (API.md) fuer Plugin-Tests. Start: node mock/server.mjs
+// Test-Endpunkt POST /api/_mock {"monitoring":{...}} setzt Monitoring-Felder (z. B. resolved:false).
 // Umgebung: MOCK_PORT (47800), MOCK_TOKEN (testtoken)
 import http from "node:http";
 import { WebSocketServer } from "ws";
@@ -23,6 +24,7 @@ const actions = [
 	{ type: "slot.mute.set", label: "Slot stumm setzen", params: [{ name: "slot", kind: "slot" }, { name: "muted", kind: "bool" }] },
 	{ type: "slot.level.set", label: "Slot-Pegel setzen", params: [{ name: "slot", kind: "slot" }, { name: "value", kind: "number", min: 0, max: 1 }] },
 	{ type: "slot.level.step", label: "Slot-Pegel aendern", params: [{ name: "slot", kind: "slot" }, { name: "delta", kind: "number", min: -1, max: 1 }] },
+	{ type: "monitoring.mode", label: "Monitoring-Modus", params: [{ name: "mode", kind: "choice", options: ["direct", "wavelink", "toggle"] }] },
 	{ type: "device.reapply", label: "GoXLR neu schreiben", params: [] },
 	{ type: "config.reload", label: "Konfiguration neu laden", params: [] }
 ];
@@ -30,12 +32,14 @@ const actions = [
 let active = "g1";
 const slotRt = [0, 1, 2, 3].map((i) => ({ level: 0.5 + i * 0.1, muted: false }));
 let sdClients = 0;
+const monitoring = { mode: "wavelink", resolved: true, cell_present: true, user_mute: false, level: 0.5, volume: 128, trim_db: 0, mic_channel: "Chat Mic", monitor_mix: "Personal Mix" };
 
 function snapshot() {
 	const g = groups.find((x) => x.id === active);
 	return {
 		connections: { goxlr: "connected", wavelink: "connected", streamdeck_clients: sdClients },
 		goxlr: { firmware: "mock", serial: "MOCK", mic_level: 12 },
+		monitoring: { ...monitoring },
 		active_group: active,
 		slots: g.slots.map((s, i) => ({
 			index: i,
@@ -64,6 +68,11 @@ function apply(a) {
 		case "noop":
 		case "device.reapply":
 		case "config.reload":
+			return null;
+		case "monitoring.mode":
+			if (a.mode === "toggle") monitoring.mode = monitoring.mode === "direct" ? "wavelink" : "direct";
+			else if (a.mode === "direct" || a.mode === "wavelink") monitoring.mode = a.mode;
+			else return "mode ungueltig";
 			return null;
 		case "group.select":
 			if (!groups.some((g) => g.id === a.id)) return "unbekannte Gruppe";
@@ -119,8 +128,22 @@ const server = http.createServer((req, res) => {
 	if (st !== 200) return send(res, st, { error: st === 401 ? "nicht autorisiert" : "verboten" });
 	if (req.method === "GET" && url.pathname === "/api/version") return send(res, 200, { name: "goxlr-bridge", version: "mock", api_version: 1, schema_version: 1 });
 	if (req.method === "GET" && url.pathname === "/api/state") return send(res, 200, snapshot());
-	if (req.method === "GET" && url.pathname === "/api/groups") return send(res, 200, groups.map(({ id, name, kind, color }) => ({ id, name, kind, color })));
+	if (req.method === "GET" && url.pathname === "/api/groups") return send(res, 200, groups.map(({ id, name, kind, color, alt }) => ({ id, name, kind, color, alt })));
 	if (req.method === "GET" && url.pathname === "/api/actions") return send(res, 200, actions);
+	if (req.method === "POST" && url.pathname === "/api/_mock") {
+		let body = "";
+		req.on("data", (c) => (body += c));
+		req.on("end", () => {
+			try {
+				Object.assign(monitoring, JSON.parse(body).monitoring ?? {});
+				send(res, 200, { ok: true });
+				broadcast();
+			} catch {
+				send(res, 400, { error: "ungueltiges JSON" });
+			}
+		});
+		return;
+	}
 	if (req.method === "POST" && url.pathname === "/api/actions") {
 		let body = "";
 		req.on("data", (c) => (body += c));

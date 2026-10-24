@@ -28,12 +28,23 @@ describe("Bridge gegen Mock-Server", () => {
 		expect(b.snapshot?.active_group).toBe("g1");
 		expect(b.snapshot?.connections?.streamdeck_clients).toBe(1);
 		expect((await b.fetchGroups()).map((g) => g.id)).toEqual(["g1", "g2", "g3"]);
-		expect((await b.fetchActions()).length).toBeGreaterThan(5);
+		const defs = (await (await fetch(`http://127.0.0.1:${PORT}/api/actions`, { headers: { Authorization: "Bearer tok" } })).json()) as { type: string; params: { kind: string; options?: string[] }[] }[];
+		expect(defs.find((d) => d.type === "monitoring.mode")?.params[0]).toMatchObject({ kind: "choice", options: ["direct", "wavelink", "toggle"] });
+		expect((await b.fetchGroups())[0].alt).toBe("g2");
 		expect(await b.send({ type: "group.select", id: "g3" })).toBe(true);
 		await until(() => b.snapshot?.active_group === "g3");
 		expect(await b.send({ type: "slot.mute.toggle", slot: 0 })).toBe(true);
 		await until(() => b.snapshot?.slots?.[0].muted === true);
 		expect(await b.send({ type: "group.select", id: "nope" })).toBe(false);
+		expect(b.snapshot?.monitoring).toMatchObject({ mode: "wavelink", resolved: true });
+		expect(await b.send({ type: "monitoring.mode", mode: "toggle" })).toBe(true);
+		await until(() => b.snapshot?.monitoring?.mode === "direct");
+		expect(await b.send({ type: "monitoring.mode", mode: "wavelink" })).toBe(true);
+		await until(() => b.snapshot?.monitoring?.mode === "wavelink");
+		expect(await b.send({ type: "monitoring.mode", mode: "direct" })).toBe(true);
+		await until(() => b.snapshot?.monitoring?.mode === "direct");
+		expect(await b.send({ type: "monitoring.mode", mode: "quatsch" })).toBe(false);
 		b.configure({ port: PORT, token: "x" });
 	});
 });
+

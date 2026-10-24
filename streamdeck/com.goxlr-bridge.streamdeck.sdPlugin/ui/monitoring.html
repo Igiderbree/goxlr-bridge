@@ -1,18 +1,19 @@
 <!doctype html>
 <html>
 	<head lang="de">
-		<title>Beliebige Action</title>
+		<title>Monitoring-Modus</title>
 		<meta charset="utf-8" />
 		<script src="sdpi-components.js"></script>
 	</head>
 	<body>
-		<sdpi-item label="Action">
-			<sdpi-select setting="actionType" datasource="actions" loading="Lade Actions..." placeholder="Action waehlen"></sdpi-select>
+		<sdpi-item label="Druck bewirkt">
+			<sdpi-select setting="press" default="toggle">
+				<option value="toggle">Umschalten</option>
+				<option value="direct">Direct setzen</option>
+				<option value="wavelink">Wave Link setzen</option>
+			</sdpi-select>
 		</sdpi-item>
-		<sdpi-item label="Beschriftung">
-			<sdpi-textfield setting="label" placeholder="optional"></sdpi-textfield>
-		</sdpi-item>
-		<div id="params"></div>
+
 		<sdpi-item label="Port">
 			<sdpi-textfield global setting="port" placeholder="47800" pattern="[0-9]{1,5}" required></sdpi-textfield>
 		</sdpi-item>
@@ -26,7 +27,7 @@
 				setTimeout(() => document.querySelectorAll("sdpi-select[datasource]").forEach((e) => e.refresh && e.refresh()), 800);
 			});
 		</script>
-		<script src="any-action.js"></script>
 	</body>
 </html>
+
 

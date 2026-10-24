@@ -1,13 +1,13 @@
-import type { ActionDef, BridgeAction, GroupInfo, Snapshot } from "./types.js";
+import type { ConnState, GroupInfo, Snapshot } from "./types.js";
 
-export type KeyStatus = "active" | "inactive" | "muted" | "unmuted" | "neutral" | "disconnected";
+export type KeyStatus = "active" | "inactive" | "dimmed" | "direct" | "wavelink" | "neutral" | "disconnected";
 
 export interface KeyView {
 	title: string;
 	subtitle?: string;
 	status: KeyStatus;
 	color?: string | null;
-	glyph?: "prev" | "next" | "toggle" | "mute" | "action" | "group";
+	glyph?: "prev" | "next" | "toggle" | "group" | "monitor";
 }
 
 const HEX = /^#[0-9a-fA-F]{6}$/;
@@ -57,15 +57,6 @@ export function slotIndex(v: unknown): number {
 	return Number.isInteger(n) && n >= 0 && n <= 3 ? n : 0;
 }
 
-export function slotKeyView(connected: boolean, slot: unknown, snap?: Snapshot): KeyView {
-	const i = slotIndex(slot);
-	const s = snap?.slots?.[i];
-	const name = s?.name && s.name.trim() ? s.name : `Slot ${i + 1}`;
-	if (!connected) return { title: name, status: "disconnected", glyph: "mute" };
-	if (!s || s.level === null && !s.name) return { title: `Slot ${i + 1}`, subtitle: "leer", status: "neutral", glyph: "mute" };
-	return { title: name, subtitle: s.muted ? "stumm" : "an", status: s.muted ? "muted" : "unmuted", color: s.color, glyph: "mute" };
-}
-
 export function simpleKeyView(connected: boolean, title: string, glyph: KeyView["glyph"], subtitle?: string): KeyView {
 	return { title, subtitle, status: connected ? "neutral" : "disconnected", glyph };
 }
@@ -101,16 +92,22 @@ export function renderKeySvg(v: KeyView): string {
 			bar = "#ffffff";
 			sub = "#ffffff";
 			break;
-		case "muted":
-			bg = "#7f1d1d";
-			bar = "#f87171";
-			sub = "#fecaca";
-			break;
-		case "unmuted":
-			bg = "#14532d";
-			bar = "#4ade80";
-			sub = "#bbf7d0";
-			break;
+			case "direct":
+				bg = "#115e59";
+				bar = "#5eead4";
+				sub = "#ccfbf1";
+				break;
+			case "wavelink":
+				bg = "#3730a3";
+				bar = "#a5b4fc";
+				sub = "#e0e7ff";
+				break;
+			case "dimmed":
+				bg = "#181b22";
+				fg = "#6b7280";
+				sub = "#566070";
+				bar = "#3b4250";
+				break;
 		case "disconnected":
 			bg = "#2b2b2b";
 			fg = "#777777";
@@ -139,32 +136,72 @@ export function renderKeySvg(v: KeyView): string {
 	return `data:image/svg+xml;charset=utf8,${encodeURIComponent(svg)}`;
 }
 
-/** Baut aus Settings (params als Strings/Booleans) eine typisierte Action laut Registry. */
-export function buildAction(defs: ActionDef[], type: string | undefined, raw: Record<string, unknown> | undefined): BridgeAction | null {
-	if (!type) return null;
-	const def = defs.find((d) => d.type === type);
-	const out: BridgeAction = { type };
-	for (const p of def?.params ?? []) {
-		const v = raw?.[p.name];
-		switch (p.kind) {
-			case "slot":
-				out[p.name] = slotIndex(v);
-				break;
-			case "bool":
-				out[p.name] = v === true || v === "true";
-				break;
-			case "number": {
-				let n = typeof v === "number" ? v : Number.parseFloat(String(v ?? "").replace(",", "."));
-				if (!Number.isFinite(n)) n = p.min ?? 0;
-				if (p.min !== undefined) n = Math.max(p.min, n);
-				if (p.max !== undefined) n = Math.min(p.max, n);
-				out[p.name] = n;
-				break;
-			}
-			default:
-				out[p.name] = typeof v === "string" ? v : "";
-		}
-	}
-	return out;
+/** Ansicht-Taste: ohne Alt-Gruppe der aktiven Gruppe gedimmt. */
+export function viewToggleKeyView(connected: boolean, groups: GroupInfo[], label: string, snap?: Snapshot): KeyView {
+	if (!connected) return { title: label, status: "disconnected", glyph: "toggle" };
+	const g = groups.find((x) => x.id === snap?.active_group);
+	if (!g?.alt) return { title: label, subtitle: "keine Alt-Gruppe", status: "dimmed", glyph: "toggle" };
+	return { title: label, status: "neutral", glyph: "toggle" };
 }
 
+export type MonitoringPress = "toggle" | "direct" | "wavelink";
+
+export function monitoringPress(v: unknown): MonitoringPress {
+	return v === "direct" || v === "wavelink" ? v : "toggle";
+}
+
+export function monitoringKeyView(connected: boolean, snap?: Snapshot): KeyView {
+	if (!connected) return { title: "Monitoring", status: "disconnected", glyph: "monitor" };
+	const m = snap?.monitoring;
+	if (!m || m.resolved !== true || (m.mode !== "direct" && m.mode !== "wavelink")) {
+		return { title: "Monitoring", subtitle: "nicht eingerichtet", status: "dimmed", glyph: "monitor" };
+	}
+	return m.mode === "direct"
+		? { title: "Direct", subtitle: "Monitoring", status: "direct", glyph: "monitor" }
+		: { title: "Wave Link", subtitle: "Monitoring", status: "wavelink", glyph: "monitor" };
+}
+
+export interface ServiceView {
+	name: string;
+	state: ConnState;
+	text: string;
+}
+
+export interface BridgeStatusView {
+	connected: boolean;
+	services: ServiceView[];
+	clients: number;
+}
+
+const STATE_TEXT: Record<ConnState, string> = { connected: "verbunden", connecting: "verbindet", disconnected: "getrennt" };
+
+export function bridgeStatusView(connected: boolean, snap?: Snapshot): BridgeStatusView {
+	const state = (s: ConnState | undefined): ConnState => (s === "connected" || s === "disconnected" ? s : "connecting");
+	const mk = (name: string, s: ConnState | undefined): ServiceView => {
+		const st = state(s);
+		return { name, state: st, text: STATE_TEXT[st] };
+	};
+	return {
+		connected,
+		services: [mk("GoXLR", snap?.connections?.goxlr), mk("Wave Link", snap?.connections?.wavelink)],
+		clients: snap?.connections?.streamdeck_clients ?? 0
+	};
+}
+
+const DOT: Record<ConnState, string> = { connected: "#22c55e", connecting: "#eab308", disconnected: "#ef4444" };
+
+/** SVG der Bridge-Status-Taste: Statuspunkt plus Text je Dienst, darunter die Client-Zahl. */
+export function renderBridgeSvg(v: BridgeStatusView): string {
+	if (!v.connected) return renderKeySvg({ title: "Bridge getrennt", status: "disconnected" });
+	let body = "";
+	let y = 22;
+	for (const s of v.services) {
+		body += `<circle cx="9" cy="${y - 4}" r="4" fill="${DOT[s.state]}"/>`;
+		body += `<text x="17" y="${y}" font-family="Arial, sans-serif" font-size="11" font-weight="bold" fill="#ffffff">${esc(s.name)}</text>`;
+		body += `<text x="17" y="${y + 11}" font-family="Arial, sans-serif" font-size="10" fill="#cbd5e1">${esc(s.text)}</text>`;
+		y += 25;
+	}
+	body += `<text x="36" y="67" font-family="Arial, sans-serif" font-size="9" fill="#9aa3b2" text-anchor="middle">Clients: ${v.clients}</text>`;
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="144" height="144" viewBox="0 0 72 72"><rect width="72" height="72" fill="#1f2430"/><rect x="0" y="0" width="72" height="5" fill="#3B82F6"/>${body}</svg>`;
+	return `data:image/svg+xml;charset=utf8,${encodeURIComponent(svg)}`;
+}

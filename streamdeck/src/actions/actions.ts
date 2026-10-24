@@ -1,5 +1,5 @@
 import { action } from "@elgato/streamdeck";
-import { GroupSelectBase, SimpleKeyAction, SlotMuteBase, AnyActionBase, DialBase } from "./base.js";
+import { BridgeStatusBase, DialBase, GroupSelectBase, MonitoringBase, SimpleKeyAction, ViewToggleBase } from "./base.js";
 
 const UUID = "com.goxlr-bridge.streamdeck";
 
@@ -21,17 +21,13 @@ export class GroupPrev extends SimpleKeyAction {
 }
 
 @action({ UUID: `${UUID}.view-toggle` })
-export class ViewToggle extends SimpleKeyAction {
-	protected readonly actionType = "view.toggle";
-	protected readonly label = "Zeile / Spalte";
-	protected readonly glyph = "toggle" as const;
-}
+export class ViewToggle extends ViewToggleBase {}
 
-@action({ UUID: `${UUID}.slot-mute` })
-export class SlotMute extends SlotMuteBase {}
+@action({ UUID: `${UUID}.monitoring` })
+export class Monitoring extends MonitoringBase {}
 
-@action({ UUID: `${UUID}.any-action` })
-export class AnyAction extends AnyActionBase {}
+@action({ UUID: `${UUID}.bridge-status` })
+export class BridgeStatus extends BridgeStatusBase {}
 
 @action({ UUID: `${UUID}.slot-dial` })
 export class SlotDial extends DialBase {}

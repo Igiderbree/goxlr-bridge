@@ -1,5 +1,5 @@
 import { backoffDelay } from "./logic/backoff.js";
-import type { ActionDef, BridgeAction, GroupInfo, Snapshot } from "./logic/types.js";
+import type { BridgeAction, GroupInfo, Snapshot } from "./logic/types.js";
 import { authHeaders, httpUrl, normalizePort, normalizeToken, wsUrl, type BridgeSettings } from "./logic/url.js";
 
 type Listener = () => void;
@@ -24,6 +24,10 @@ export class Bridge {
 	connected = false;
 	snapshot: Snapshot | undefined;
 	groups: GroupInfo[] = [];
+
+	get currentPort(): number {
+		return this.port;
+	}
 
 	onChange(fn: Listener): void {
 		this.listeners.add(fn);
@@ -154,10 +158,6 @@ export class Bridge {
 
 	fetchGroups(): Promise<GroupInfo[]> {
 		return this.getJson<GroupInfo[]>("/api/groups");
-	}
-
-	fetchActions(): Promise<ActionDef[]> {
-		return this.getJson<ActionDef[]>("/api/actions");
 	}
 
 	/** Sendet eine Action (WebSocket, sonst REST). Liefert true bei Erfolg. */

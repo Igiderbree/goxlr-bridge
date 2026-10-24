@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { backoffDelay } from "../src/logic/backoff";
 import { authHeaders, httpUrl, normalizePort, wsUrl } from "../src/logic/url";
-import { buildAction, dialView, groupKeyView, renderKeySvg, slotKeyView, wrapText } from "../src/logic/view";
-import type { ActionDef, Snapshot } from "../src/logic/types";
+import { bridgeStatusView, dialView, groupKeyView, monitoringKeyView, monitoringPress, renderBridgeSvg, renderKeySvg, viewToggleKeyView, wrapText } from "../src/logic/view";
+import type { Snapshot } from "../src/logic/types";
 
 describe("url", () => {
 	it("Port-Normalisierung", () => {
@@ -51,12 +51,6 @@ describe("Zustand -> Ansicht", () => {
 		expect(groupKeyView(true, groups, "g2", snap)).toMatchObject({ status: "inactive", subtitle: undefined });
 		expect(groupKeyView(false, groups, "g2", snap).status).toBe("disconnected");
 	});
-	it("Slot-Mute", () => {
-		expect(slotKeyView(true, "0", snap)).toMatchObject({ title: "Chat", status: "unmuted" });
-		expect(slotKeyView(true, 1, snap)).toMatchObject({ title: "Musik", status: "muted", subtitle: "stumm" });
-		expect(slotKeyView(true, 2, snap)).toMatchObject({ title: "Slot 3", status: "neutral" });
-		expect(slotKeyView(false, 0, snap).status).toBe("disconnected");
-	});
 	it("Dial", () => {
 		expect(dialView(true, 0, snap)).toEqual({ title: "Chat", value: "82 %", indicator: 82 });
 		expect(dialView(true, 1, snap).value).toBe("stumm");
@@ -70,18 +64,51 @@ describe("Zustand -> Ansicht", () => {
 		expect(svg).not.toContain("Gradient");
 	});
 });
-
-describe("buildAction", () => {
-	const defs: ActionDef[] = [
-		{ type: "slot.level.step", label: "x", params: [{ name: "slot", kind: "slot" }, { name: "delta", kind: "number", min: -1, max: 1 }] },
-		{ type: "slot.mute.set", label: "y", params: [{ name: "slot", kind: "slot" }, { name: "muted", kind: "bool" }] },
-		{ type: "group.select", label: "z", params: [{ name: "id", kind: "group" }] }
-	];
-	it("typisiert Parameter", () => {
-		expect(buildAction(defs, "slot.level.step", { slot: "2", delta: "0,5" })).toEqual({ type: "slot.level.step", slot: 2, delta: 0.5 });
-		expect(buildAction(defs, "slot.level.step", { slot: "1", delta: "9" })).toEqual({ type: "slot.level.step", slot: 1, delta: 1 });
-		expect(buildAction(defs, "slot.mute.set", { slot: 3, muted: true })).toEqual({ type: "slot.mute.set", slot: 3, muted: true });
-		expect(buildAction(defs, "group.select", { id: "g2" })).toEqual({ type: "group.select", id: "g2" });
-		expect(buildAction(defs, undefined, {})).toBeNull();
+describe("Ansicht-Taste", () => {
+	const groups = [{ id: "g1", name: "A", alt: "g2" }, { id: "g2", name: "B", alt: null }];
+	it("gedimmt ohne Alt-Gruppe", () => {
+		expect(viewToggleKeyView(true, groups, "Z", { active_group: "g1" }).status).toBe("neutral");
+		expect(viewToggleKeyView(true, groups, "Z", { active_group: "g2" })).toMatchObject({ status: "dimmed", subtitle: "keine Alt-Gruppe" });
+		expect(viewToggleKeyView(false, groups, "Z", { active_group: "g1" }).status).toBe("disconnected");
 	});
 });
+
+describe("Monitoring-Taste", () => {
+	const mon = (mode: "direct" | "wavelink", resolved = true): Snapshot => ({ monitoring: { mode, resolved } });
+	it("zeigt den aktiven Modus", () => {
+		expect(monitoringKeyView(true, mon("direct"))).toMatchObject({ title: "Direct", status: "direct" });
+		expect(monitoringKeyView(true, mon("wavelink"))).toMatchObject({ title: "Wave Link", status: "wavelink" });
+	});
+	it("nicht eingerichtet und getrennt", () => {
+		expect(monitoringKeyView(true, mon("direct", false))).toMatchObject({ subtitle: "nicht eingerichtet", status: "dimmed" });
+		expect(monitoringKeyView(true, {}).status).toBe("dimmed");
+		expect(monitoringKeyView(false, mon("direct")).status).toBe("disconnected");
+	});
+	it("Druck-Einstellung", () => {
+		expect(monitoringPress("direct")).toBe("direct");
+		expect(monitoringPress("wavelink")).toBe("wavelink");
+		expect(monitoringPress(undefined)).toBe("toggle");
+		expect(monitoringPress("x")).toBe("toggle");
+	});
+});
+
+describe("Bridge-Status-Taste", () => {
+	const snap2: Snapshot = { connections: { goxlr: "connected", wavelink: "disconnected", streamdeck_clients: 2 } };
+	it("Dienste, Text und Clients", () => {
+		const v = bridgeStatusView(true, snap2);
+		expect(v.services.map((s) => [s.name, s.state, s.text])).toEqual([["GoXLR", "connected", "verbunden"], ["Wave Link", "disconnected", "getrennt"]]);
+		expect(v.clients).toBe(2);
+		expect(bridgeStatusView(true, undefined).services[0].state).toBe("connecting");
+	});
+	it("SVG mit Farbe und Text, ohne Verlauf; getrennt klar benannt", () => {
+		const svg = decodeURIComponent(renderBridgeSvg(bridgeStatusView(true, snap2)));
+		expect(svg).toContain("#22c55e");
+		expect(svg).toContain("#ef4444");
+		expect(svg).toContain("verbunden");
+		expect(svg).toContain("getrennt");
+		expect(svg).toContain("Clients: 2");
+		expect(svg).not.toContain("Gradient");
+		expect(decodeURIComponent(renderBridgeSvg(bridgeStatusView(false)))).toMatch(/Bridge<\/text>.*getrennt<\/text>/);
+	});
+});
+
