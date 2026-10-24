@@ -132,6 +132,15 @@ async fn matrix(State(st): State<Arc<Shared>>) -> Json<Value> {
     Json(snapshot_data(&st)["matrix"].clone())
 }
 
+/// The fixed channel layout of the saved configuration (Gerät page, table "Belegung").
+async fn belegung(State(st): State<Arc<Shared>>) -> Json<Value> {
+    let cfg = st.config.read_ok();
+    Json(json!({
+        "rows": crate::belegung::table(&cfg.device, cfg.display.level_sim),
+        "routing": crate::monitoring::device_for(&crate::belegung::expand(&cfg.device), cfg.monitoring.mode, 0).routing,
+    }))
+}
+
 async fn groups(State(st): State<Arc<Shared>>) -> Json<Value> {
     let cfg = st.config.read_ok();
     Json(Value::Array(cfg.groups.iter().map(|g| json!({ "id": g.id, "name": g.name, "kind": g.kind, "color": g.color, "alt": g.alt })).collect()))
@@ -421,6 +430,7 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/state", get(state))
         .route("/api/matrix", get(matrix))
         .route("/api/groups", get(groups))
+        .route("/api/belegung", get(belegung))
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/config/export", get(export_config))
         .route("/api/actions", get(actions).post(post_action))

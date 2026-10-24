@@ -24,10 +24,11 @@ pub fn volume(curve: &Curve, trim_db: f32, level: f32) -> u8 {
 /// headphones and Mic Monitor carries `volume`; otherwise that route is off and the volume 0.
 pub fn device_for(base: &DeviceConfig, mode: MonitorMode, volume: u8) -> DeviceConfig {
     let mut d = base.clone();
+    let direct = crate::belegung::direct_outputs(&d.io);
     let outs = d.routing.entry("mic".into()).or_default();
-    outs.retain(|o| o != "headphones");
+    outs.retain(|o| o != "headphones" && o != "line_out");
     let v = if mode == MonitorMode::Direct {
-        outs.push("headphones".into());
+        outs.extend(direct.iter().map(|o| o.to_string()));
         volume
     } else {
         0

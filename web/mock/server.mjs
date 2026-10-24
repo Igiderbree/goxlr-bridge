@@ -45,9 +45,9 @@ let config = {
   timing: { touch_timeout_ms: 1500, send_interval_ms: 40, motor_settle_ms: 700 },
   device: {
     mic: { type: 'dynamic', gain: 50 },
-    routing: { mic: ['chat_mic'], system: ['headphones'], music: ['headphones', 'broadcast'], chat: ['headphones'] },
+    io: { line_in: { enabled: true, volume: 180, monitor: false }, console: { enabled: false, volume: 192, monitor: false }, line_out: { mode: 'off', volume: 0, mic_monitor: false } },
     volumes: { system: 255, mic: 255, headphones: 100 },
-    faders: ['line_in', 'console', 'sample', 'music'],
+    faders: ['game', 'chat', 'music', 'sample'],
     neutral_effects: true,
   },
   display: {
@@ -453,7 +453,24 @@ const server = http.createServer(async (req, res) => {
     if (m === 'GET' && p === '/api/version') return send(res, 200, { name: 'goxlr-bridge', version: '0.1.0-mock', api_version: 1, schema_version: 1 });
     if (m === 'GET' && p === '/api/state') return send(res, 200, snapshot());
     if (m === 'GET' && p === '/api/matrix') return send(res, 200, matrix);
-    if (m === 'GET' && p === '/api/groups') return send(res, 200, config.groups.map(({ id, name, kind, color }) => ({ id, name, kind, color })));
+    if (m === 'GET' && p === '/api/belegung') {
+    const io = config.device.io;
+    const copy = io.line_out.mode === 'headphones';
+    const routing = { mic: ['chat_mic'], system: copy ? ['headphones', 'line_out'] : ['headphones'] };
+    if (io.line_in.enabled) routing.line_in = ['broadcast', ...(io.line_in.monitor ? ['headphones'] : [])];
+    if (io.console.enabled) routing.console = ['sampler', ...(io.console.monitor ? ['headphones'] : [])];
+    const sim = !!config.display.level_sim;
+    const rows = [
+      { device: 'System (GoXLR)', channel: 'system', direction: 'PC -> GoXLR', usage: 'Wave-Link-Monitor -> Kopfhörer' + (copy ? ' + Line Out' : ''), active: true },
+      ...['Game', 'Chat', 'Music', 'Sample'].map((d, i) => ({ device: d + ' (GoXLR)', channel: d.toLowerCase(), direction: 'PC -> GoXLR', usage: 'Fader ' + (i + 1) + ': ' + (sim ? 'Ersatzsignal der Pegelanzeige' : 'kein Signal') + '; nirgendwohin geroutet', active: sim })),
+      { device: 'Chat Mic (GoXLR)', channel: 'mic', direction: 'GoXLR -> PC', usage: 'Mikrofon', active: true },
+      { device: 'Broadcast Stream Mix (GoXLR)', channel: 'line_in', direction: 'GoXLR -> PC', usage: 'Line In', active: io.line_in.enabled },
+      { device: 'Sampler (GoXLR)', channel: 'console', direction: 'GoXLR -> PC', usage: 'Console (optisch)', active: io.console.enabled },
+      { device: 'Line Out (Buchse)', channel: 'line_out', direction: 'GoXLR -> Gerät', usage: copy ? 'Kopie des Kopfhörers' : 'aus', active: copy },
+    ];
+    return send(res, 200, { rows, routing });
+  }
+  if (m === 'GET' && p === '/api/groups') return send(res, 200, config.groups.map(({ id, name, kind, color }) => ({ id, name, kind, color })));
     if (m === 'GET' && p === '/api/config') return send(res, 200, masked());
     if (m === 'GET' && p === '/api/config/export')
       return send(res, 200, Buffer.from(JSON.stringify(masked(), null, 2)), { 'Content-Type': 'application/json', 'Content-Disposition': 'attachment; filename="goxlr-bridge-config.json"' });

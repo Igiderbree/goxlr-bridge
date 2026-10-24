@@ -145,7 +145,7 @@ pub fn windows_facts(endpoints: &[Endpoint; 4]) -> (Vec<(String, String)>, Vec<(
 /// Gathers the live facts; the Windows part (asked from the audio helper) only when `with_windows`.
 fn gather(shared: &Shared, helper: &mut AudioHelper, resets_at_start: u64, with_windows: bool) -> SafetyInput {
     let mut i = SafetyInput {
-        routed: routed_inputs(&shared.config.read_ok().device),
+        routed: routed_inputs(&crate::belegung::expand(&shared.config.read_ok().device)),
         goxlr_connected: shared.goxlr_connected.load(Ordering::Relaxed),
         goxlr_reset: shared.goxlr_resets.load(Ordering::Relaxed) != resets_at_start,
         ..SafetyInput::default()
@@ -457,7 +457,7 @@ pub fn run_live(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<Option<[f32; 
                 }
             }
             let input = SafetyInput {
-                routed: routed_inputs(&shared.config.read_ok().device),
+                routed: routed_inputs(&crate::belegung::expand(&shared.config.read_ok().device)),
                 goxlr_connected: shared.goxlr_connected.load(Ordering::Relaxed),
                 goxlr_reset: gate.blocked(shared.goxlr_resets.load(Ordering::Relaxed), shared.device_applies.load(Ordering::Relaxed)),
                 ..windows.clone()
@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn the_device_section_for_the_simulation_routes_nothing_and_puts_the_faders_on_the_four_channels() {
-        let mut d = DeviceConfig::default();
+        let mut d = crate::belegung::expand(&DeviceConfig::default());
         d.routing.insert("game".into(), vec!["headphones".into()]);
         d.routing.insert("sample".into(), vec![]);
         d.volumes.insert("music".into(), 10);

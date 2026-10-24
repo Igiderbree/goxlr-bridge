@@ -1158,7 +1158,7 @@ impl Engine {
 
     fn device_for(&self, mode: MonitorMode) -> DeviceConfig {
         let vol = if mode == MonitorMode::Direct { self.mon_volume() } else { 0 };
-        crate::monitoring::device_for(&self.cfg.device, mode, vol)
+        crate::monitoring::device_for(&crate::belegung::expand(&self.cfg.device), mode, vol)
     }
 
     /// The device section to write: configuration plus what the monitoring mode owns.
@@ -2152,9 +2152,10 @@ mod tests {
         let mut c = cfg();
         c.display.level_sim = true;
         assert!(!c.validate().iter().any(|e| e.contains("level_sim")), "{:?}", c.validate());
+        // the layout itself never routes the four channels; a hand-made routing is rejected anyway
         c.device.routing.insert("music".into(), vec!["headphones".into()]);
         let errs = c.validate();
-        assert!(errs.iter().any(|e| e.contains("level_sim") && e.contains("music")), "{errs:?}");
+        assert!(errs.iter().any(|e| e.contains("festen Belegung") && e.contains("music -> headphones")), "{errs:?}");
     }
     fn last_slots(fx: &[Effect]) -> Option<Vec<SlotView>> {
         fx.iter().rev().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None })

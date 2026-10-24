@@ -109,6 +109,7 @@ pub fn load_legacy(path: &Path) -> Result<DeviceConfig> {
         routing: raw.routing,
         volumes: raw.volumes,
         faders: raw.faders,
+        io: Default::default(),
         neutral_effects: true,
     };
     resolve(&d)?;

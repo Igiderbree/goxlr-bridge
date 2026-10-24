@@ -3,6 +3,7 @@ mod api;
 mod api_net;
 mod app;
 mod audio_helper;
+mod belegung;
 mod audio_out;
 mod autostart;
 mod config;
@@ -215,7 +216,7 @@ fn load_device(explicit: Option<PathBuf>) -> Result<config::Config> {
     let dir = config::data_dir(explicit)?;
     let (_, cfg) = configstore::ConfigStore::open(&dir)?;
     println!("config: {}", dir.join("config.json").display());
-    config::resolve(&cfg.device)
+    config::resolve(&monitoring::device_for(&belegung::expand(&cfg.device), cfg.monitoring.mode, 0))
 }
 
 fn find_goxlr(api: &tusb::Api) -> Result<u32> {

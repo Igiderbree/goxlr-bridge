@@ -152,6 +152,7 @@ export function levelWarnings(saved: Config, draft: Config): string[] {
   const hs = saved.device.volumes['headphones'] ?? 0;
   const hd = draft.device.volumes['headphones'] ?? 0;
   if (hd > hs) w.push(`Kopfhörerpegel steigt von ${hs} auf ${hd} (0 bis 255). Bitte Kopfhörer vorher abnehmen oder prüfen.`);
+  for (const w2 of ioWarnings(saved, draft)) w.push(w2);
   const dt = draft.monitoring.trim_db - saved.monitoring.trim_db;
   if (dt > TRIM_JUMP_DB) {
     w.push(`Der Trim des Direct Monitorings steigt um ${round(dt, 1)} dB (auf ${draft.monitoring.trim_db} dB). Das kann zu einem hörbaren Pegelsprung im Kopfhörer führen.`);
@@ -160,6 +161,30 @@ export function levelWarnings(saved: Config, draft: Config): string[] {
 }
 
 export const TRIM_JUMP_DB = 3;
+
+/** Ab dieser Erhöhung (Schritte 0..255) gilt ein Pegel von Line In, Console oder Line Out als Sprung. */
+export const IO_JUMP = 24;
+
+const IO_NAMES = { line_in: 'Line In', console: 'Console', line_out: 'Line Out' } as const;
+
+/** Wirksamer Pegel (0 = aus) eines io-Eintrags. */
+export function ioLevel(c: Config, k: keyof typeof IO_NAMES): number {
+  const io = c.device.io;
+  if (!io) return 0;
+  if (k === 'line_out') return io.line_out.mode === 'headphones' ? io.line_out.volume : 0;
+  return io[k].enabled ? io[k].volume : 0;
+}
+
+/** Sprünge bei Line In, Console, Line Out (Einschalten zählt als Sprung von 0). */
+export function ioWarnings(saved: Config, draft: Config): string[] {
+  const w: string[] = [];
+  for (const k of Object.keys(IO_NAMES) as (keyof typeof IO_NAMES)[]) {
+    const a = ioLevel(saved, k);
+    const b = ioLevel(draft, k);
+    if (b - a > IO_JUMP) w.push(`${IO_NAMES[k]}: Pegel steigt von ${a} auf ${b} (0 bis 255). Das kann zu einem hörbaren Sprung führen.`);
+  }
+  return w;
+}
 
 /** Mic-Monitor-Pegel (0..255) für einen Wave-Link-Pegel: Kurve, dann Trim (gleiche Formel wie die Bridge). */
 export function monitorVolume(curve: Curve, trimDb: number, level: number): number {

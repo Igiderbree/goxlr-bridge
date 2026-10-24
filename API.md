@@ -74,15 +74,17 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
 ### Config (`GET/PUT /api/config`)
 ```json
 {
- "schema_version": 1,
+ "schema_version": 2,
  "api": {"port": 47800, "token": "***"},
  "wavelink": {"port": null},
  "timing": {"touch_timeout_ms": 1500, "send_interval_ms": 40, "motor_settle_ms": 700},
  "device": {
    "mic": {"type":"dynamic","gain":50},
-   "routing": {"mic":["chat_mic"],"system":["headphones"]},
    "volumes": {"system":255,"mic":255,"headphones":100},
-   "faders": ["line_in","console","sample","music"]
+   "faders": ["game","chat","music","sample"],
+   "io": {"line_in": {"enabled":false,"volume":192,"monitor":false},
+          "console": {"enabled":false,"volume":192,"monitor":false},
+          "line_out":{"mode":"off","volume":0,"mic_monitor":false}}
  },
  "display": {"brightness": 100, "scribble": "name", "fader_led": FaderLed, "fader_led_swap": false, "level_sim": false},
  "led_templates": [],
@@ -134,8 +136,26 @@ Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position
 - Konfiguration: `groups[].fader_led`, `groups[].slots[].fader_led` (jeweils `null` = erben), `display.fader_led` (Standard), `display.fader_led_swap` (bool: Farbe 1/2 vertauschen, falls die Hardware sie andersherum zeigt), `led_templates`: `[{"id":"t1","name":"Mein Verlauf","led":FaderLed}]` (eigene Vorlagen; fertige Vorlagen liefert die Oberfläche selbst).
 - Snapshot je Slot: `"led": {"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"}` = was gerade an das Gerät geschrieben ist (für die Live-Darstellung: Balken bis `fader`/255, Farben je nach Stil).
 - `POST /api/led/test` Body `{"slot":0,"led":FaderLed,"sweep":true}`: zeigt die Darstellung 12 s lang am Gerät (überschreibt die Konfiguration des Slots nur vorübergehend); mit `sweep` fährt der Motorfader dabei 0 -> 100 % -> 0 und danach auf seine Position zurück. `DELETE /api/led/test` beendet den Test sofort. Antwort `{"ok":true}`; `422` bei ungültigem `led`.
+### Feste Belegung (`device.io`, Schema 2)
+Das GoXLR-Routing wird nicht mehr frei eingestellt, sondern folgt aus `device.io` (siehe `belegung.rs`):
+
+| Gerät am PC / Buchse | Kanal | Richtung | Verwendung |
+|---|---|---|---|
+| System (GoXLR) | `system` | PC → GoXLR | Wave-Link-Monitor → Kopfhörer (+ Line Out, wenn Kopie) |
+| Game/Chat/Music/Sample (GoXLR) | `game` … `sample` | PC → GoXLR | Fader 1-4, nur Ersatzsignal der Pegelanzeige, nirgendwohin geroutet |
+| Chat Mic (GoXLR) | `mic` | GoXLR → PC | Mikrofon (`mic → chat_mic`; `→ headphones` steuert der Monitoring-Modus) |
+| Broadcast Stream Mix (GoXLR) | `line_in` | GoXLR → PC | Line In (`line_in → broadcast`), optional direkt abgehört |
+| Sampler (GoXLR) | `console` | GoXLR → PC | Console optisch (`console → sampler`), optional direkt abgehört |
+| Line Out (Buchse) | `line_out` | GoXLR → Gerät | aus oder Kopie des Kopfhörers, eigener Pegel |
+
+- `io.line_in` / `io.console`: `enabled`, `volume` (0..255, wirksam nur wenn an), `monitor` (zusätzlich auf den Kopfhörer und, bei Line-Out-Kopie, auf Line Out).
+- `io.line_out`: `mode` `off` | `headphones`, `volume` (0..255, Start 0), `mic_monitor` (Direct Monitoring des Mikrofons auch auf Line Out, nur im Modus Direct).
+- Validierung (422 bzw. beim Laden der Datei ignoriert mit Log): `device.faders` muss `game, chat, music, sample` sein; `device.routing` muss leer sein oder genau der Belegung entsprechen (Meldung nennt Erwartet/Gefunden); `device.volumes` darf `line_in`, `console`, `line_out` nicht enthalten; nichts vom PC (`system`, `game`, `chat`, `music`, `sample`) auf `chat_mic`, `broadcast`, `sampler` (Rückkopplung).
+- Migration 1 → 2: das alte freie Routing wird in `io` übernommen (Line In/Console an, wenn sie irgendwohin geroutet waren; Line Out = Kopie, wenn `system → line_out`), `routing` entfällt, Fader werden fest gesetzt.
+- `GET /api/belegung` (lesen, auch Netz-Nur-Ansicht): `{rows: [{device, channel, direction, usage, active}], routing: {Eingang: [Ausgänge]}}` — gespeicherter Stand inklusive dessen, was der Monitoring-Modus gerade setzt.
+
 ### Pegelanzeige über Ersatzsignal (`display.level_sim`)
-- `display.level_sim` (bool, Standard `false`): Fader 1-4 liegen fest auf den GoXLR-Kanälen Game, Chat, Music, Sample, die nirgendwohin geroutet sind; je Fader spielt die Bridge einen leisen 60-Hz-Ton, dessen Amplitude dem Wave-Link-Pegel des Slot-Ziels folgt. Nur Slots mit Pegel-Stil (`meter`, empfohlen `gradient_meter`) bekommen einen Ton. Validierung: eingeschaltet nur, wenn `device.routing` für `game`, `chat`, `music`, `sample` leer ist (422 sonst).
+- `display.level_sim` (bool, Standard `false`): Fader 1-4 liegen fest auf den GoXLR-Kanälen Game, Chat, Music, Sample, die nirgendwohin geroutet sind; je Fader spielt die Bridge einen leisen 60-Hz-Ton, dessen Amplitude dem Wave-Link-Pegel des Slot-Ziels folgt. Nur Slots mit Pegel-Stil (`meter`, empfohlen `gradient_meter`) bekommen einen Ton. Die feste Belegung routet diese vier Kanäle nie; ein abweichendes `device.routing` wird ohnehin abgelehnt.
 - Snapshot: `slots[].meter` (0..1 = -60..0 dBFS, `null` wenn nicht abonniert) und `levelsim` = `{enabled, playing, problems[]}`; `problems` nennt die verletzte Sicherheitsregel (dann ist der Ton aus).
 - Vorlagen der Oberfläche: „Aussteuerung (unten Grün, oben Rot)“ und „Aussteuerung einfarbig“, beide `gradient_meter`, statisch.
 

@@ -207,3 +207,6 @@ Vorher hing der Test: WASAPI-Aufrufe aus dem Bridge-Prozess (in dem auch die TC-
 - Kein anderes Programm gibt auf den vier Geräten Audio aus (aktive Sitzungen anderer Prozesse, per `IAudioSessionManager2`).
 - Jede Regelverletzung stoppt das Abspielen sofort (Player wird beendet, Signal blendet in 30 ms aus), schreibt eine Warnung ins Log und stellt die Geräte- und Fader-Konfiguration wieder her (`Cleanup`).
 - Signal: 60-Hz-Sinus, Amplitude hart auf 0,25 (-12 dBFS) begrenzt; Testamplituden bis 0,2 (-14 dBFS), `--max <Amplitude>` begrenzt weiter.
+
+## Feste Belegung (Runde 4, Teil B)
+Siehe Tabelle in API.md („Feste Belegung“). Umsetzung: `belegung.rs` (rein, getestet): `routing(io)` → Routing ohne Monitoring-Anteil; `expand(device)` → vollständige Gerätekonfiguration; `monitoring::device_for` ergänzt im Modus Direct `mic → headphones` (und `→ line_out`, wenn Line Out den Kopfhörer kopiert und `mic_monitor` an ist); `levelsim::apply` setzt bei eingeschalteter Pegelanzeige die vier Kanäle auf 255. Reihenfolge in der Engine: `expand` → Monitoring → Pegelanzeige. Prüfung beim Laden/PUT: `belegung::check` (Fader fest, Routing = Belegung, io-Pegel nicht in `volumes`, Rückkopplungsregel).

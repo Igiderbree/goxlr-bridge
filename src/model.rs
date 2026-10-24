@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 pub const SLOTS: usize = 4;
 pub const DEFAULT_PORT: u16 = 47800;
 
@@ -488,13 +488,63 @@ impl Default for MicConfig {
     }
 }
 
+/// A hardware input of the GoXLR (Line In, Console).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InputIo {
+    pub enabled: bool,
+    /// GoXLR channel volume 0..=255.
+    pub volume: u16,
+    /// Also listen to it directly on the headphones (like Direct Monitoring).
+    pub monitor: bool,
+}
+
+impl Default for InputIo {
+    fn default() -> Self {
+        InputIo { enabled: false, volume: 192, monitor: false }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LineOutMode {
+    #[default]
+    Off,
+    /// A copy of the headphone mix (second headphones, speakers), own level.
+    Headphones,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LineOutIo {
+    pub mode: LineOutMode,
+    /// GoXLR Line Out volume 0..=255 (starts at 0: nothing becomes loud by itself).
+    pub volume: u16,
+    /// Direct Monitoring of the mic also on Line Out.
+    pub mic_monitor: bool,
+}
+
+/// Line In, Console and Line Out (see belegung.rs; the routing follows from this).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct IoConfig {
+    pub line_in: InputIo,
+    pub console: InputIo,
+    pub line_out: LineOutIo,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeviceConfig {
     pub mic: MicConfig,
+    /// Derived from `io` (fixed layout, belegung.rs). Empty in the file; a value that deviates
+    /// from the layout is rejected.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub routing: BTreeMap<String, Vec<String>>,
     pub volumes: BTreeMap<String, i64>,
+    /// Fixed: game, chat, music, sample.
     pub faders: [String; 4],
+    pub io: IoConfig,
     /// Write all GoXLR voice effects neutral/off at start and after every reset and keep the
     /// encoders from changing the DSP (Wave Link is the only place where audio is shaped).
     pub neutral_effects: bool,
@@ -504,9 +554,10 @@ impl Default for DeviceConfig {
     fn default() -> Self {
         DeviceConfig {
             mic: MicConfig::default(),
-            routing: BTreeMap::from([("mic".into(), vec!["chat_mic".into()]), ("system".into(), vec!["headphones".into()])]),
+            routing: BTreeMap::new(),
             volumes: BTreeMap::from([("system".into(), 255), ("mic".into(), 255), ("headphones".into(), 30), ("mic_monitor".into(), 0)]),
-            faders: ["line_in".into(), "console".into(), "sample".into(), "music".into()],
+            faders: crate::belegung::FADERS.map(String::from),
+            io: IoConfig::default(),
             neutral_effects: true,
         }
     }
@@ -612,7 +663,11 @@ impl Config {
             e.push("display.scribble muss name, group oder value sein".into());
         }
         // device section reuses the loader's checks
-        if let Err(err) = crate::config::from_parts(&self.device.mic.r#type, self.device.mic.gain, &self.device.routing, &self.device.volumes, &self.device.faders) {
+        for m in crate::belegung::check(&self.device) {
+            e.push(m);
+        }
+        let expanded = crate::belegung::expand(&self.device);
+        if let Err(err) = crate::config::from_parts(&expanded.mic.r#type, expanded.mic.gain, &expanded.routing, &expanded.volumes, &expanded.faders) {
             e.push(format!("device: {err:#}"));
         }
 
@@ -709,7 +764,7 @@ impl Config {
         }
         self.display.fader_led.validate("display.fader_led", &mut e);
         if self.display.level_sim {
-            let routed = crate::levelsim::routed_inputs(&self.device);
+            let routed = crate::levelsim::routed_inputs(&crate::belegung::expand(&self.device));
             if !routed.is_empty() {
                 e.push(format!("display.level_sim: die Ersatzsignal-Kanäle {} dürfen im GoXLR-Routing nirgendwohin geroutet sein", routed.join(", ")));
             }

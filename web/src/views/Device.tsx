@@ -1,14 +1,15 @@
 import { useState } from 'preact/hooks';
-import { api, errorLines, ROUTING_INPUTS, ROUTING_OUTPUTS, type Config, type MicType } from '../api';
+import { useEffect } from 'preact/hooks';
+import { api, errorLines, type Belegung, type Config, type InputIo, type MicType } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, Field, Loading, PageHeader } from '../components/ui';
-import { GAIN_JUMP_DB, monitorVolume } from '../logic';
+import { GAIN_JUMP_DB, IO_JUMP, ioLevel, monitorVolume } from '../logic';
 import { edit, notify, useStore, working } from '../store';
 
-const IN_LABEL: Record<string, string> = {
+export const IN_LABEL: Record<string, string> = {
   mic: 'Mikrofon', line_in: 'Line In', console: 'Konsole', system: 'System', game: 'Spiel', chat: 'Chat', music: 'Musik', sample: 'Sampler',
 };
-const OUT_LABEL: Record<string, string> = {
+export const OUT_LABEL: Record<string, string> = {
   headphones: 'Kopfhörer', broadcast: 'Stream-Mix', chat_mic: 'Chat-Mikrofon', sampler: 'Sampler', line_out: 'Line Out',
 };
 const MIC_LABEL: Record<MicType, string> = { dynamic: 'Dynamisch', condenser: 'Kondensator', jack: 'Klinke' };
@@ -43,17 +44,6 @@ export function DeviceView() {
   }
   const previewVol = monitorVolume(mon.curve, mon.trim_db, live?.level ?? 1);
   const setHp = (v: number) => edit((c) => { c.device.volumes['headphones'] = Math.min(255, Math.max(0, Math.round(v))); });
-
-  function toggle(i: string, o: string, on: boolean) {
-    edit((c) => {
-      const cur = new Set(c.device.routing[i] ?? []);
-      if (on) cur.add(o); else cur.delete(o);
-      const list = ROUTING_OUTPUTS.filter((x) => cur.has(x));
-      // Unbekannte Ausgänge aus der Konfiguration bleiben erhalten.
-      const extra = (c.device.routing[i] ?? []).filter((x) => !(ROUTING_OUTPUTS as readonly string[]).includes(x));
-      if (list.length + extra.length) c.device.routing[i] = [...list, ...extra]; else delete c.device.routing[i];
-    });
-  }
 
   async function reapply() {
     const ok = await confirmDialog({
@@ -163,39 +153,128 @@ export function DeviceView() {
           <dt>Dein Mute (Direkt-Signal)</dt><dd>{active === 'direct' ? (live?.user_mute ? 'stumm' : 'hörbar') : '-'}</dd>
         </dl>
         {active === 'direct' && <div class="alert alert-info" role="note">Im Modus Direct ist das Mikrofon im Monitor-Mix absichtlich stumm gesetzt. Ein Mute, den du in Wave Link, am GoXLR (Slot-Mute) oder am Stream Deck setzt, wirkt auf das Direkt-Signal.</div>}
-      </section>      <section class="panel">
-        <h2>Routing</h2>
-        <p class="hint">Zeile: Eingang, Spalte: Ausgang. Mikrofon nach Kopfhörer wird vom Monitoring-Modus gesteuert.</p>
+      </section>
+      <IoSection />
+      <BelegungSection />    </>
+  );
+}
+
+/** Wave-Link-Kanal, über den ein Hardware-Eingang am PC ankommt, ist im Monitor-Mix hörbar. */
+function heardInWaveLink(s: ReturnType<typeof useStore>, namePart: RegExp): boolean {
+  const snap = s.snapshot;
+  if (!snap) return false;
+  const mix = snap.matrix.mixes.find((m) => m.name === snap.monitoring.monitor_mix);
+  if (!mix) return false;
+  return snap.matrix.channels.some((c) => namePart.test(c.name) && c.mixes.some((x) => x.id === mix.id && !x.muted && x.level > 0));
+}
+
+function Level({ label, value, saved, disabled, onChange }: { label: string; value: number; saved: number; disabled?: boolean; onChange: (v: number) => void }) {
+  const set = (v: number) => onChange(Math.min(255, Math.max(0, Math.round(v))));
+  return (
+    <>
+      <Field label={`${label} (0 bis 255)`}>
+        <div class="row">
+          <input type="range" min="0" max="255" step="1" value={value} disabled={disabled} style={{ flex: 1 }} aria-label={`${label} Regler`} onInput={(e) => set(Number((e.target as HTMLInputElement).value))} />
+          <input type="number" min="0" max="255" step="1" value={value} disabled={disabled} style={{ width: '72px' }} aria-label={`${label} Wert`} onInput={(e) => set(Number((e.target as HTMLInputElement).value))} />
+        </div>
+      </Field>
+      {!disabled && value - saved > IO_JUMP && (
+        <div class="alert alert-warn" role="alert">{label} steigt von {saved} auf {value}. Beim Speichern ist eine Bestätigung nötig.</div>
+      )}
+    </>
+  );
+}
+
+function InputPanel({ k, title, target, wlName }: { k: 'line_in' | 'console'; title: string; target: string; wlName: RegExp }) {
+  const s = useStore();
+  const cfg = working(s)!;
+  const saved = s.config!;
+  const io: InputIo = cfg.device.io[k];
+  const set = (f: (x: InputIo) => void) => edit((c) => { f(c.device.io[k]); });
+  const doubled = io.enabled && io.monitor && heardInWaveLink(s, wlName);
+  return (
+    <section class="panel">
+      <h2>{title}</h2>
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={io.enabled} onChange={(e) => set((x) => { x.enabled = (e.target as HTMLInputElement).checked; })} />
+        <span>Ein <span class="muted">(kommt am PC als „{target}“ an, eigener Eingang in Wave Link)</span></span>
+      </label>
+      <Level label="Pegel" value={io.volume} saved={ioLevel(saved, k)} disabled={!io.enabled} onChange={(v) => set((x) => { x.volume = v; })} />
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={io.monitor} disabled={!io.enabled} onChange={(e) => set((x) => { x.monitor = (e.target as HTMLInputElement).checked; })} />
+        <span>Direkt abhören <span class="muted">(auf dem Kopfhörer, minimale Latenz)</span></span>
+      </label>
+      {doubled && (
+        <div class="alert alert-warn" role="alert">„{target}“ ist auch in Wave Link im Monitor-Mix hörbar: Du hörst {title} dann doppelt. In Wave Link im Monitor-Mix stummschalten oder hier „Direkt abhören“ aus.</div>
+      )}
+    </section>
+  );
+}
+
+function IoSection() {
+  const s = useStore();
+  const cfg = working(s);
+  if (!cfg) return null;
+  const saved = s.config!;
+  const lo = cfg.device.io.line_out;
+  const setLo = (f: (x: Config['device']['io']['line_out']) => void) => edit((c) => { f(c.device.io.line_out); });
+  return (
+    <>
+      <div class="grid grid-2">
+        <InputPanel k="line_in" title="Line In" target="Broadcast Stream Mix" wlName={/broadcast/i} />
+        <InputPanel k="console" title="Console (optisch)" target="Sampler" wlName={/sampl/i} />
+      </div>
+      <section class="panel">
+        <h2>Line Out</h2>
+        <Field label="Betrieb">
+          <select value={lo.mode} onChange={(e) => setLo((x) => { x.mode = (e.target as HTMLSelectElement).value as 'off' | 'headphones'; })}>
+            <option value="off">Aus</option>
+            <option value="headphones">Kopie des Kopfhörers (zweiter Kopfhörer, Boxen)</option>
+          </select>
+        </Field>
+        <Level label="Pegel Line Out" value={lo.volume} saved={ioLevel(saved, 'line_out')} disabled={lo.mode === 'off'} onChange={(v) => setLo((x) => { x.volume = v; })} />
+        <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+          <input type="checkbox" checked={lo.mic_monitor} disabled={lo.mode === 'off'} onChange={(e) => setLo((x) => { x.mic_monitor = (e.target as HTMLInputElement).checked; })} />
+          <span>Direct Monitoring des Mikrofons auch auf Line Out <span class="muted">(nur im Modus Direct)</span></span>
+        </label>
+        <p class="hint">Weitere Ausgänge mit eigenen Mixen laufen über andere Geräte am PC, die direkt in Wave Link eingebunden sind. Der GoXLR bekommt keinen zusätzlichen Wave-Link-Mix.</p>
+      </section>
+    </>
+  );
+}
+
+function BelegungSection() {
+  const s = useStore();
+  const [b, setB] = useState<Belegung | null>(null);
+  const [err, setErr] = useState<string[]>([]);
+  const stamp = JSON.stringify(s.config?.device ?? null) + String(s.config?.display.level_sim) + (s.snapshot?.monitoring.mode ?? '');
+  useEffect(() => {
+    api.belegung().then((x) => { setB(x); setErr([]); }).catch((e) => setErr(errorLines(e)));
+  }, [stamp]);
+  return (
+    <section class="panel">
+      <h2>Belegung</h2>
+      <p class="hint">Fest vorgegeben: welches GoXLR-Gerät und welcher Kanal wofür genutzt wird. Die Bridge prüft das beim Laden der Konfiguration und lehnt Abweichungen ab. Vom PC kommt nichts auf Chat Mic, Broadcast oder Sampler (Rückkopplung); Line In und Console sind Hardware-Eingänge und dürfen dorthin. Zeigt den gespeicherten Stand.</p>
+      <ErrorList lines={err} title="Belegung nicht lesbar" />
+      {b && (
         <div style={{ overflowX: 'auto' }}>
           <table>
-            <thead>
-              <tr>
-                <th scope="col">Eingang</th>
-                {ROUTING_OUTPUTS.map((o) => <th key={o} scope="col" class="c">{OUT_LABEL[o]}</th>)}
-              </tr>
-            </thead>
+            <thead><tr><th scope="col">Gerät</th><th scope="col">Kanal</th><th scope="col">Richtung</th><th scope="col">Verwendung</th><th scope="col">Aktiv</th></tr></thead>
             <tbody>
-              {ROUTING_INPUTS.map((i) => (
-                <tr key={i}>
-                  <th scope="row">{IN_LABEL[i]}</th>
-                  {ROUTING_OUTPUTS.map((o) => (
-                    <td key={o} class="c">
-                      <input
-                        type="checkbox"
-                        aria-label={`${IN_LABEL[i]} nach ${OUT_LABEL[o]}`}
-                        checked={i === 'mic' && o === 'headphones' ? active === 'direct' : (cfg.device.routing[i] ?? []).includes(o)}
-                        disabled={i === 'mic' && o === 'headphones'}
-                        title={i === 'mic' && o === 'headphones' ? 'Wird vom Monitoring-Modus gesteuert' : undefined}
-                        onChange={(e) => toggle(i, o, (e.target as HTMLInputElement).checked)}
-                      />
-                    </td>
-                  ))}
+              {b.rows.map((r) => (
+                <tr key={r.channel}>
+                  <td>{r.device}</td>
+                  <td>{IN_LABEL[r.channel] ?? OUT_LABEL[r.channel] ?? r.channel}</td>
+                  <td>{r.direction}</td>
+                  <td>{r.usage}</td>
+                  <td>{r.active ? 'ja' : 'nein'}</td>
                 </tr>
               ))}
             </tbody>
           </table>
+          <p class="hint" style={{ marginTop: '8px' }}>Routing am Gerät: {Object.entries(b.routing).filter(([, o]) => o.length).map(([i, o]) => `${IN_LABEL[i] ?? i} → ${o.map((x) => OUT_LABEL[x] ?? x).join(', ')}`).join('; ')}</p>
         </div>
-      </section>
-    </>
+      )}
+    </section>
   );
 }

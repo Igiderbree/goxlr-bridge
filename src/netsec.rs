@@ -46,7 +46,7 @@ pub fn classify(method: &str, path: &str) -> Need {
         (true, "/api/session") => Need::Public,
         (false, "/api/login") => Need::Public,
         (false, "/api/logout") => Need::View,
-        (true, "/api/state" | "/api/matrix" | "/api/groups" | "/api/actions" | "/api/logs" | "/api/version" | "/api/config" | "/api/ws") => Need::View,
+        (true, "/api/state" | "/api/matrix" | "/api/groups" | "/api/actions" | "/api/logs" | "/api/version" | "/api/config" | "/api/belegung" | "/api/ws") => Need::View,
         (true, "/api/config/export") => Need::Admin,
         (false, "/api/actions") => Need::Admin,
         (false, "/api/led/test") => Need::Admin,

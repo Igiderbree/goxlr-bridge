@@ -81,9 +81,12 @@ export interface Config {
   timing: { touch_timeout_ms: number; send_interval_ms: number; motor_settle_ms: number };
   device: {
     mic: { type: MicType; gain: number };
-    routing: Record<string, string[]>;
+    /** Wird aus `io` abgeleitet (feste Belegung); in der Datei leer. */
+    routing?: Record<string, string[]>;
     volumes: Record<string, number>;
+    /** Fest: game, chat, music, sample. */
     faders: string[];
+    io: IoConfig;
     /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
     neutral_effects: boolean;
   };
@@ -120,6 +123,19 @@ export interface SlotState {
   /** Wave-Link-Pegel des Ziels (0..1 = -60..0 dBFS), solange die Bridge ihn abonniert. */
   meter?: number | null;
 }
+
+/** Line In, Console, Line Out (feste Belegung). */
+export interface InputIo { enabled: boolean; volume: number; monitor: boolean }
+export type LineOutMode = 'off' | 'headphones';
+export interface IoConfig {
+  line_in: InputIo;
+  console: InputIo;
+  line_out: { mode: LineOutMode; volume: number; mic_monitor: boolean };
+}
+
+/** Zeile der Tabelle "Belegung" (`GET /api/belegung`). */
+export interface BelegungRow { device: string; channel: string; direction: string; usage: string; active: boolean }
+export interface Belegung { rows: BelegungRow[]; routing: Record<string, string[]> }
 
 /** Pegelanzeige über Ersatzsignal (Snapshot-Feld `levelsim`). */
 export interface LevelSimLive {
@@ -308,6 +324,7 @@ export const api = {
   logs: (limit = 200) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
   streamdeck: () => request<StreamDeckInfo>('GET', '/api/streamdeck'),
   system: () => request<SystemInfo>('GET', '/api/system'),
+  belegung: () => request<Belegung>('GET', '/api/belegung'),
   ledTest: (slot: number, led: FaderLed, sweep: boolean) => request<{ ok: boolean }>('POST', '/api/led/test', { slot, led, sweep }),
   ledTestStop: () => request<{ ok: boolean }>('DELETE', '/api/led/test'),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),

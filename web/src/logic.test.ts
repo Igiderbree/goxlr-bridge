@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { Config } from './api';
-import { evalCurve, insertPoint, levelWarnings, monitorVolume, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
+import { evalCurve, insertPoint, ioLevel, ioWarnings, levelWarnings, monitorVolume, movePoint, moveItem, newGroup, slotLevel, validateConfig, validatePoints } from './logic';
 
 describe('Kurven', () => {
   it('linear und log halten die Endpunkte', () => {
@@ -48,7 +48,10 @@ function cfg(): Config {
   return {
     schema_version: 1, api: { port: 1, token: '***' }, wavelink: { port: null },
     timing: { touch_timeout_ms: 1, send_interval_ms: 1, motor_settle_ms: 1 },
-    device: { mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [], neutral_effects: true },
+    device: {
+      mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [], neutral_effects: true,
+      io: { line_in: { enabled: false, volume: 192, monitor: false }, console: { enabled: false, volume: 192, monitor: false }, line_out: { mode: 'off', volume: 0, mic_monitor: false } },
+    },
     monitoring: { mic_channel: 'Chat Mic', monitor_mix: 'Personal Mix', mode: 'wavelink', trim_db: 0, curve: { type: 'linear' }, saved_muted: null, user_mute: false },
     display: { brightness: 50, scribble: 'name', fader_led: { style: 'gradient', mode: 'static', source: 'position', stops: [] }, fader_led_swap: false },
     led_templates: [], groups: [g], active_group: 'g1', buttons: {}, encoders: {},
@@ -102,5 +105,26 @@ describe('monitoring', () => {
     const quieter = cfg();
     quieter.monitoring.trim_db = -10;
     expect(levelWarnings(saved, quieter)).toHaveLength(0);
+  });
+});
+
+describe('Line In, Console, Line Out: Sprünge', () => {
+  it('Einschalten mit hohem Pegel und deutliche Erhöhungen müssen bestätigt werden', () => {
+    const a = cfg();
+    const b = structuredClone(a);
+    b.device.io.line_in.enabled = true; // 0 -> 192
+    expect(ioWarnings(a, b).some((w) => w.startsWith('Line In'))).toBe(true);
+    const c = structuredClone(a);
+    c.device.io.line_out.mode = 'headphones';
+    c.device.io.line_out.volume = 20; // klein: kein Sprung
+    expect(ioWarnings(a, c)).toEqual([]);
+    c.device.io.line_out.volume = 60;
+    expect(ioWarnings(a, c).some((w) => w.startsWith('Line Out'))).toBe(true);
+    expect(levelWarnings(a, c).some((w) => w.startsWith('Line Out'))).toBe(true);
+    // ausgeschaltet zählt als 0, egal welcher Wert eingestellt ist
+    const d = structuredClone(a);
+    d.device.io.console.volume = 255;
+    expect(ioLevel(d, 'console')).toBe(0);
+    expect(ioWarnings(a, d)).toEqual([]);
   });
 });

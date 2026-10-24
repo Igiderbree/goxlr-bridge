@@ -183,3 +183,13 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - **Quellenwechsel**: 150 ms Stille, Meterwerte nicht mehr abonnierter Ziele werden verworfen, damit nach einem Gruppenwechsel nie der alte Pegel stehen bleibt.
 - **Sicherheit** unverändert streng: Start erst nach bestandener Prüfung, Verstoß = sofort Stille + Warnung (Log, Übersicht), automatisch weiter, wenn alles wieder passt; nach GoXLR-Reset erst nach erneutem Schreiben der Gerätekonfiguration. Einschalten wird abgelehnt, solange einer der vier Kanäle geroutet ist.
 - **Vorschau** in der Oberfläche ist eine Näherung (Wave-Link-Meter × Faderposition); maßgeblich ist das Gerät.
+
+## D29 Feste Belegung, Line In / Console / Line Out (Runde 4, Teil B)
+
+- **Routing wird abgeleitet, nicht editiert.** `device.io` ist die einzige Quelle; `belegung::routing(io)` erzeugt das Routing, `expand` füllt Routing, io-Pegel und Fader. Ein von Hand eingetragenes `device.routing`/`device.faders`, das abweicht, wird mit Erwartet/Gefunden-Meldung abgelehnt (Anforderung „prüft und lehnt Abweichungen ab“). Grund: Die Belegung soll nicht aus Versehen kippen; die freie Routing-Matrix der Gerät-Seite entfällt.
+- **Rückkopplungsregel** als eigene Prüfung (`feedback_violations`): nichts aus `system/game/chat/music/sample` auf `chat_mic/broadcast/sampler`. Line In und Console dürfen dorthin (Hardware-Eingänge).
+- **Line Out** nur „aus“ oder „Kopie des Kopfhörers“: Kopie heißt, jedes Signal, das auf den Kopfhörer geht (System, direkt abgehörte Eingänge, optional Mic im Modus Direct), geht auch auf Line Out; eigener Pegel, startet bei 0.
+- **Direkt abhören** von Line In/Console = zusätzliches Routing auf den Kopfhörer; die Oberfläche warnt, wenn derselbe Eingang („Broadcast Stream Mix“ bzw. „Sampler“) in Wave Link im Monitor-Mix hörbar ist (Doppelhören).
+- **Pegelsprünge**: Einschalten oder Erhöhen um mehr als 24 Schritte muss beim Speichern bestätigt werden (wie Kopfhörer/Gain).
+- **Schema 2** mit Migration; die bisherige Konfiguration des Nutzers ergibt keine Änderung am Gerät (Line In/Console aus, Line Out aus).
+- Weitere Ausgänge mit eigenen Mixen laufen über andere Geräte am PC direkt in Wave Link; der GoXLR bekommt keinen zusätzlichen Wave-Link-Mix (Entscheidung des Nutzers).

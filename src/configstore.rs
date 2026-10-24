@@ -51,6 +51,25 @@ pub fn migrate(mut v: Value) -> Result<Value> {
         match version {
             // 0 -> 1: documents without a version field; all fields have defaults.
             0 => v["schema_version"] = Value::from(1),
+            // 1 -> 2: fixed layout (belegung.rs). The free routing becomes `device.io`, the faders
+            // move to Game/Chat/Music/Sample, io volumes leave `device.volumes`.
+            1 => {
+                if v["device"].is_object() {
+                    let routing: std::collections::BTreeMap<String, Vec<String>> = serde_json::from_value(v["device"]["routing"].clone()).unwrap_or_default();
+                    let volumes: std::collections::BTreeMap<String, i64> = serde_json::from_value(v["device"]["volumes"].clone()).unwrap_or_default();
+                    let io = crate::belegung::io_from_routing(&routing, &volumes);
+                    let d = v["device"].as_object_mut().unwrap();
+                    d.insert("io".into(), serde_json::to_value(io)?);
+                    d.remove("routing");
+                    d.insert("faders".into(), serde_json::to_value(crate::belegung::FADERS)?);
+                    if let Some(vol) = d.get_mut("volumes").and_then(Value::as_object_mut) {
+                        for k in crate::belegung::IO_VOLUMES {
+                            vol.remove(k);
+                        }
+                    }
+                }
+                v["schema_version"] = Value::from(2);
+            }
             _ => unreachable!("missing migration for schema {version}"),
         }
         version += 1;
@@ -224,10 +243,27 @@ mod tests {
     #[test]
     fn migration_from_unversioned() {
         let cfg = parse(r#"{"groups":[{"id":"a","name":"A"}],"active_group":"a"}"#).unwrap();
-        assert_eq!(cfg.schema_version, 1);
+        assert_eq!(cfg.schema_version, SCHEMA_VERSION);
         assert_eq!(cfg.groups.len(), 1);
         assert_eq!(cfg.groups[0].slots.len(), 4);
         assert!(parse(r#"{"schema_version":99}"#).is_err());
+    }
+
+    #[test]
+    fn schema_1_moves_the_free_routing_into_the_fixed_layout() {
+        let v1 = r#"{"schema_version":1,"device":{"mic":{"type":"dynamic","gain":50},
+            "routing":{"mic":["headphones","chat_mic"],"system":["headphones","line_out"],"line_in":["broadcast"]},
+            "volumes":{"headphones":100,"line_out":70,"line_in":150},"faders":["line_in","console","sample","music"]}}"#;
+        let cfg = parse(v1).unwrap();
+        assert_eq!(cfg.schema_version, 2);
+        assert!(cfg.device.routing.is_empty(), "the routing is derived now");
+        assert_eq!(cfg.device.faders, crate::belegung::FADERS.map(String::from));
+        assert!(cfg.device.io.line_in.enabled && cfg.device.io.line_in.volume == 150);
+        assert_eq!(cfg.device.io.line_out.mode, crate::model::LineOutMode::Headphones);
+        assert_eq!(cfg.device.io.line_out.volume, 70);
+        assert!(!cfg.device.volumes.contains_key("line_out") && !cfg.device.volumes.contains_key("line_in"));
+        assert_eq!(cfg.device.volumes["headphones"], 100, "other volumes stay");
+        assert!(crate::belegung::check(&cfg.device).is_empty(), "{:?}", crate::belegung::check(&cfg.device));
     }
 
     #[test]
@@ -237,7 +273,7 @@ mod tests {
         assert_eq!(cfg.device.volumes.get("mic_monitor"), None, "an explicit volumes map stays as written; setup writes mic monitor 0 itself");
         assert!(Config::default().device.volumes.contains_key("mic_monitor"));
         assert_eq!(Config::default().device.volumes["mic_monitor"], 0);
-        assert!(!Config::default().device.routing["mic"].contains(&"headphones".to_string()), "direct monitoring is off by default");
+        assert!(!crate::belegung::expand(&Config::default().device).routing["mic"].contains(&"headphones".to_string()), "direct monitoring is off by default");
     }
 
     #[test]
