@@ -6,6 +6,7 @@ mod config;
 mod configstore;
 mod device;
 mod engine;
+mod faderled;
 mod goxlr_adapter;
 mod guard;
 mod ipc;
@@ -81,6 +82,9 @@ fn main() -> Result<()> {
         bail!("a `run` process owns the device; stop it first (or edit config.toml and restart it)");
     }
 
+    if cmd == "led-probe" {
+        return led_probe_cli(args.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(1), explicit_cfg);
+    }
     // `--no-lock` is for development only (tests that must run next to a running `run` process)
     let _lock = if args.iter().any(|a| a == "--no-lock") { None } else { Some(guard::acquire()?) };
     guard::check_no_conflicts()?;
@@ -212,6 +216,31 @@ fn full_init(x: &mut Goxlr) -> Result<()> {
     x.full_init()
 }
 
+/// `led-probe <fader 1-4>`: asks the RUNNING bridge to write a colour pattern into all 14 colour slots of
+/// one fader (three display styles, 7 s each) so you can see what the device does with them.
+fn led_probe_cli(fader_1based: usize, explicit_cfg: Option<PathBuf>) -> Result<()> {
+    use std::io::{Read, Write};
+    if !(1..=4).contains(&fader_1based) {
+        bail!("fader must be 1..4");
+    }
+    let dir = config::data_dir(explicit_cfg)?;
+    let cfg = configstore::ConfigStore::new(&dir).load()?;
+    let port = cfg.api.port;
+    let body = format!("{{\"fader\":{}}}", fader_1based - 1);
+    let req = format!(
+        "POST /api/led/probe HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        cfg.api.token,
+        body.len()
+    );
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).context("is `goxlr-bridge run` running?")?;
+    s.write_all(req.as_bytes())?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp)?;
+    println!("{}", resp.lines().next().unwrap_or("no answer"));
+    println!("Watch fader {fader_1based}: 3 patterns of 7 s each (gradient, two colours, meter), then the normal display returns.");
+    Ok(())
+}
+
 /// Development: neutral effects, then checks that the encoders still report positions.
 fn effects_test(x: &mut Goxlr) -> Result<()> {
     ensure_alive(x)?;
@@ -236,7 +265,7 @@ fn bench(x: &mut Goxlr) -> Result<()> {
         x.button_states()?;
     }
     println!("GetButtonStates: {:.1} ms im Mittel (50x)", t.elapsed().as_secs_f64() * 1000.0 / 50.0);
-    let slots: Vec<engine::SlotView> = (0..4).map(|i| engine::SlotView { index: i, name: format!("S{i}"), color: Some("#2EBD59".into()), muted: false, value_text: None, group_name: "G".into() }).collect();
+    let slots: Vec<engine::SlotView> = (0..4).map(|i| engine::SlotView { index: i, name: format!("S{i}"), color: Some("#2EBD59".into()), muted: false, value_text: None, group_name: "G".into(), led: faderled::FaderLedView { style: model::FaderStyle::Gradient, colour_one: "#2EBD59".into(), colour_two: "#2EBD59".into() } }).collect();
     let map = led::build(&slots, &[], 100)?;
     let t = Instant::now();
     x.request(protocol::Command::SetColourMap, &map)?;

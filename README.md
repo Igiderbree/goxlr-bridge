@@ -29,6 +29,7 @@ Das GoXLR-Utility und die TC-Helicon-App dürfen nicht gleichzeitig laufen (`run
 | `goxlr-bridge move <kanal-id> <0-255>` / `assign <fader> <kanal-id>` | Gerätetests (nur ohne `run`) |
 | `goxlr-bridge wavelink dump\|raw\|events <s>\|subscribe <s>\|test-write\|set-level` | Wave-Link-Werkzeuge (Entwicklung) |
 | `goxlr-bridge list` | Geräte des Treibers |
+| `goxlr-bridge led-probe <fader 1-4>` | LED-Hardware-Probe an einem Fader (bei laufendem `run`) |
 
 ## Konfiguration
 

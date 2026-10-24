@@ -1,5 +1,8 @@
 import type { ScribbleMode } from '../api';
+import { LedEditor } from '../components/LedEditor';
+import { LedGroupSection } from '../components/LedGroupSection';
 import { ColorField, Field, Loading, PageHeader } from '../components/ui';
+import { defaultLed } from '../ledlogic';
 import { edit, useStore, working } from '../store';
 
 const SCRIBBLE: { id: ScribbleMode; label: string; hint: string }[] = [
@@ -33,7 +36,7 @@ export function DisplayView() {
           <fieldset style={{ border: 0, padding: 0, margin: 0 }}>
             <legend class="field-label">Inhalt</legend>
             {SCRIBBLE.map((o) => (
-              <label key={o.id} class="check field" style={{ display: 'flex' }}>
+              <label key={o.id} class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
                 <input type="radio" name="scribble" checked={cfg.display.scribble === o.id} onChange={() => edit((c) => { c.display.scribble = o.id; })} />
                 <span>{o.label} <span class="muted">({o.hint})</span></span>
               </label>
@@ -56,6 +59,17 @@ export function DisplayView() {
           </div>
         ))}
       </section>
+      <section class="panel">
+        <h2>Fader-LEDs: Standard</h2>
+        <p class="hint">Gilt für alle Fader, die weder über Gruppe noch Slot eine eigene Darstellung haben.</p>
+        <LedEditor idPrefix="std" led={cfg.display.fader_led ?? defaultLed()} onChange={(l) => edit((c) => { c.display.fader_led = l; })} testSlot={0} />
+        <label class="check field" style={{ display: 'flex', flexDirection: 'row', marginTop: '16px' }}>
+          <input type="checkbox" checked={!!cfg.display.fader_led_swap} onChange={(e) => edit((c) => { c.display.fader_led_swap = (e.target as HTMLInputElement).checked; })} />
+          <span>Farben unten/oben vertauschen <span class="muted">(falls die Leiste am Gerät andersherum aussieht)</span></span>
+        </label>
+        <p class="hint">Die Hardware kennt Farbe 1 und Farbe 2; dass Farbe 1 unten liegt, ist eine Annahme. Sieht der Verlauf am Gerät umgekehrt aus, hier umschalten.</p>
+      </section>
+      <LedGroupSection />
     </>
   );
 }

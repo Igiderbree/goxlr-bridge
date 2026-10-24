@@ -167,3 +167,9 @@ goxlr-bridge/
 - Effekte neutral: `setup::NEUTRAL_EFFECTS` (Robot/Megaphone/HardTune aus, Encoder-Enabled 0xd5/0xd6/0x150/0x151 = 0, Amounts 0, Reverb/Echo -36), `SetEncoderValue(0..3, 0)`.
 - Wächter: `adapters::Beats` (Herzschlag + Stelle je Thread), `app::watchdog`, Panic-Hook, `logs\goxlr-bridge.log`.
 - Entwicklungsbefehle: `bench`, `effects-test`, `poke-open`, `poke-reset`, `--no-lock` (nur zum Testen neben einem laufenden `run`); Testschalter per Umgebungsvariable: `GXB_TEST_STALL`, `GXB_WATCHDOG_FAST`.
+
+### Fader-LEDs, Monitoring und Pegel (Aufgaben 1-3)
+- Monitoring: `engine.rs` (Zustand, `effective_device`, Echo-Fenster 1,2 s), `monitoring.rs` (Namen auflösen, Lautstärke = 255 * Kurve(Pegel) * 10^(Trim/20), Routing des Modus), `ControllerCmd::MicMonitor`, `Msg::Shutdown`.
+- LED: `faderled.rs` (Farbformel, Validierung), `FaderLed` in `model.rs` (Auflösung Slot > Gruppe > `display.fader_led`), `engine.rs` (Gerätetest, Rate-Limit, Meter-Abos), `led.rs`/`goxlr_adapter.rs` (Farbkarte Eintrag 0/1 je Fader, `SetFaderDisplayMode`, Scribble-Cache).
+- Meter: `AudioCmd::Meters` / `AudioEvent::Meter`, `wl_adapter.rs` (Abo-Abgleich, Parser). Offizielles Plugin als Referenz: `...\com.elgato.wave-link.sdPlugin\bin\plugin.js` (nicht verschlüsselt, lesbar).
+- Wave-Link-Zelle im Monitor-Mix: gehört im Modus direct der Bridge (stumm), siehe DECISIONS D22.

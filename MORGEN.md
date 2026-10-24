@@ -1,5 +1,38 @@
 # MORGEN
 
+## Update Runde 2: Monitoring-Modus, Plugin, Fader-LEDs, Übersicht
+
+Fertig und getestet (Details: DECISIONS D22-D25, ARCHITEKTUR, ROADMAP): Monitoring-Modus direct/wavelink, aufgeräumtes Stream-Deck-Plugin 0.2.0.0, Fader-LED-Designer, neue Übersicht.
+Bitte zuerst die neue Version starten (`target\release\goxlr-bridge.exe run`; vorher `cargo build --release`, falls nicht schon geschehen) und das alte Plugin ersetzen.
+
+**Am Gerät/Wave Link live geprüft (mit dir nicht nötig):** Umschalten direct/wavelink, Regler folgt live (255 -> 128 bei 50 %), Mute-Klick in Wave Link wirkt als Mute des Direkt-Signals (Zelle bleibt stumm), Zurückschalten stellt den Zustand vorher wieder her (Mikrofon im Personal Mix war stumm), Neustart nach hartem Beenden setzt direct wieder, LED-Befehle werden ohne Fehler angenommen, Meter-Abo mit `subId` wird angenommen.
+**Nicht prüfbar ohne dich:** wie die LEDs aussehen, ob man sich in Direct gut hört (Latenz, Lautstärke), Meter-Werte unter Signal, Stream Deck.
+
+### Testliste
+
+1. **Monitoring** (Seite Gerät > Monitoring). Mic-Kanal "Mic", Mix "Personal Mix" sind schon eingetragen.
+   1. "Direct" klicken, sprechen: hörst du dich ohne Verzögerung? Doppelt (Echo)? Falls doppelt: Mikrofon in Wave Link im Personal Mix steht auf stumm (das macht die Bridge).
+   2. Lautstärke angleichen: Regler "Mic" im Personal Mix auf ca. 50 %, dann den Trim ändern, bis es so laut ist wie in Wave Link (Trim wirkt in dB, beim Erhöhen kommt eine Warnung).
+   3. Den Wave-Link-Regler "Mic" im Personal Mix bewegen: Direkt-Lautstärke folgt sofort.
+   4. Mute: In Wave Link die Mute-Taste "Mic" im Personal Mix klicken: Direkt-Signal ist stumm (Seite Gerät/Übersicht: "Dein Mute: Ja"), die Taste in Wave Link springt zurück auf "stumm" (das ist gewollt). Nochmal klicken: wieder hörbar. Dasselbe mit der Mute-Taste unter dem Fader, wenn der Mic-Slot in der aktiven Gruppe liegt.
+   5. "Wave Link" klicken: Zustand wie vorher (Mic im Personal Mix wieder so, wie du ihn hattest).
+   6. Tray-Icon, rechter Klick, "Beenden" im Modus Direct: Wave Link und GoXLR werden zurückgesetzt, im Log (`logs\goxlr-bridge.log`) steht "Beenden: Direct Monitoring ausgeschaltet ...". Neu starten: Direct ist wieder aktiv.
+   7. Umschalten per Taste: Seite Tasten & Encoder, Taste wählen, Aktion "Monitoring-Modus" (Umschalten); am Stream Deck die Aktion "Monitoring-Modus".
+2. **Stream Deck**: altes Plugin `GoXLR Bridge` in der App entfernen, dann `<Projektordner>\streamdeck\dist\com.goxlr-bridge.streamdeck.streamDeckPlugin` doppelklicken. Aktionen: Fadergruppe wählen, Nächste/Vorherige Gruppe, Ansicht umschalten, Monitoring-Modus, Bridge-Status (Port 47800 und Token in jedem Property Inspector eintragen; Token: Seite Stream Deck der Weboberfläche). Lesbarkeit der Tasten prüfen.
+3. **LEDs neben den Fadern.** Zuerst schauen, was die Hardware tut:
+   - `<Projektordner>\target\release\goxlr-bridge.exe led-probe 1` (Bridge muss laufen): Fader 1 zeigt 3 x 7 Sekunden ein Farbmuster in allen 14 Farbplätzen (Stil Verlauf, Zwei Farben, Meter). **Bitte beschreibe, was du in jeder Phase siehst** (nur zwei Farben? eine Farbe pro LED? Reihenfolge der Farben unten -> oben: rot, grün, blau, gelb, cyan, magenta, weiß, orange, violett, rosa, türkis, braun, gelbgrün, grau). Danach kommt die normale Anzeige zurück. Wenn einzelne LEDs ansteuerbar sind, kann ich echte Balken und mehrstufige Verläufe bauen.
+   - Seite "Licht & Anzeige": Fader-LEDs, Vorlage wählen, "Am Gerät testen" (mit Fahrt). Prüfen: Farbe 1 unten, Farbe 2 oben? Falls vertauscht: "Farben unten/oben vertauschen" (Standard-Block).
+   - "Relativ" nach Position (Grün-Gelb-Rot): Fader bewegen, die Leiste wird gelb/rot.
+   - "Relativ" nach Wave-Link-Pegel: Test starten und laut sprechen/Musik spielen (Pegel des Slot-Ziels); falls nichts passiert, bitte Bescheid sagen.
+4. **Übersicht**: Monitoring-Umschalter, Live-Fader mit LED-Leiste, "Letzte Warnungen".
+
+### Offene Fragen
+- Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
+- Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).
+
+---
+
+
 ## Update nach deinem Feedback (2026-10-24, Runde 1)
 
 Geändert: Reset-/Hänger-Härtung (D16-D18), GoXLR-Effekte neutral (D19), Direct Monitoring (D20), Git (D21). Neu zu prüfen, mit `target\release\goxlr-bridge.exe run`:

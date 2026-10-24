@@ -26,6 +26,11 @@ pub enum Msg {
     SetConfig(Box<Config>),
     StreamdeckClients(usize),
     Log(LogLevel, String),
+    /// "Am Gerät testen" (API): show a LED setting on one slot for a while.
+    LedTest { slot: usize, led: crate::model::FaderLed, sweep: bool },
+    LedTestStop,
+    /// Hardware probe of one fader's LED colour slots (API `POST /api/led/probe`).
+    LedProbe { fader: usize },
     /// Clean exit: the core undoes what the monitoring mode owns, then acknowledges.
     Shutdown(Sender<()>),
 }

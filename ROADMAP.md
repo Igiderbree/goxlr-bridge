@@ -35,3 +35,17 @@ als `ControllerDevice`, andere Mischpulte (VoiceMeeter, Windows-Mixer) als `Audi
 - Legacy-Farbkarte (328 Byte) für Firmware < 1.3.40.
 - Fader-Zielnamen per Kanalname statt Id speichern (Ids von Hardware-Kanälen können sich bei Treiberwechsel ändern).
 - Encoder-Aktionen mit Beschleunigung, Schrittweite je Encoder.
+
+## Stream Deck: weitere Ideen
+Bewusst nur, was das offizielle Wave-Link-Plugin nicht kann (siehe DECISIONS D23).
+- Dial/Touchstrip auf dem Stream Deck +: aktive Gruppe und Slot-Namen anzeigen, Dial 1-4 = Slots der aktiven Gruppe (Pegel, Druck = Mute), Wechsel der Gruppe per Touch.
+- Taste "Mic-Monitor-Trim" (Dial): Trim des Direkt-Signals live ändern, mit Anzeige in dB.
+- Taste "Direkt-Mute": Mute des Direkt-Signals (`monitoring.user_mute`) unabhängig vom Modus.
+- Tasten mit Live-Pegel (Farbe) der aktiven Gruppe (braucht die Meter, siehe unten).
+- Szenen/Makros (siehe oben), "Gruppe nach fokussierter App" als Umschalter.
+- Taste "LED-Test" für den Gerätetest, Taste "GoXLR neu schreiben" (`device.reapply`).
+- Optional wieder aufnehmbar, falls gewünscht: "Beliebige Action" (Registry-gesteuert) und "Slot stumm".
+
+## Fader-LEDs: was nicht geht und warum
+- **Echter Pegelbalken**: Die Firmware kennt nur Position (Gradient/TwoColour) oder ihren eigenen Pegel (Meter) und je Fader zwei Farben. Es gibt keinen Befehl, der einzelne LEDs oder die Balkenlänge setzt (das Utility schreibt auch nur zwei Farbplätze je Fader, obwohl die Farbkarte seit 1.3.40 14 Plätze je Fader reserviert). Wave-Link-Pegel sind seit Aufgabe 3c verfügbar und färben die Leiste ein.
+- **Mögliche Experimente**: (1) Die 12 weiteren Farbplätze je Fader am Gerät beschreiben und beobachten, ob sie einzelne LEDs steuern (dann wären Balken und mehrstufige Verläufe direkt möglich). Dafür ein Probe-Befehl mit Farbmuster und Rückmeldung des Nutzers. (2) Den Meter-Stil mit Audio füttern: Ein Fader-Kanal, der Wave-Link-Audio trägt, würde den GoXLR-Pegel zeigen (Routing über einen echten GoXLR-Kanal, aufwendig und mit Latenz).

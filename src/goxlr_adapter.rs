@@ -47,17 +47,34 @@ impl Drop for Active {
 enum Step {
     Colours(Vec<u8>),
     States([u8; 24]),
-    Scribble(usize, Vec<u8>),
+    /// SetFaderDisplayMode: (fader, gradient, meter)
+    Style(usize, u8, u8),
+    Scribble(usize, Vec<u8>, ScribbleKey),
 }
+
+/// What a scribble shows (top, main, bottom, inverted): equal keys need no new rendering.
+type ScribbleKey = (String, String, String, bool);
 
 #[derive(Default)]
 struct Shown {
     colours: Option<Vec<u8>>,
     states: Option<[u8; 24]>,
-    scribbles: [Option<Vec<u8>>; 4],
+    styles: [Option<(u8, u8)>; 4],
+    scribbles: [Option<ScribbleKey>; 4],
 }
 
+/// Running hardware probe of one fader: three phases (gradient, two colours, meter), then restore.
+struct Probe {
+    fader: usize,
+    started: Instant,
+    phase: Option<usize>,
+}
+
+const PROBE_PHASE: Duration = Duration::from_secs(7);
+const PROBE_STYLES: [(u8, u8); 3] = [(1, 0), (0, 0), (0, 1)];
+
 pub struct GoxlrAdapter {
+    probe: Option<Probe>,
     device: DeviceConfig,
     pipe: Arc<ipc::Shared>,
     shown: Shown,
@@ -67,7 +84,7 @@ pub struct GoxlrAdapter {
 
 impl GoxlrAdapter {
     pub fn new(device: DeviceConfig, pipe: Arc<ipc::Shared>) -> Self {
-        GoxlrAdapter { device, pipe, shown: Shown::default(), job: VecDeque::new(), resets: VecDeque::new() }
+        GoxlrAdapter { probe: None, device, pipe, shown: Shown::default(), job: VecDeque::new(), resets: VecDeque::new() }
     }
 
     fn apply_device(&self, x: &mut Goxlr) -> Result<()> {
@@ -94,14 +111,21 @@ impl GoxlrAdapter {
             self.job.push_back(Step::States(states));
         }
         for (i, s) in slots.iter().enumerate().take(4) {
+            let bytes = s.led.style.bytes();
+            if self.shown.styles[i] != Some(bytes) {
+                self.job.push_back(Step::Style(i, bytes.0, bytes.1));
+            }
+        }
+        for (i, s) in slots.iter().enumerate().take(4) {
             let (top, main, bottom) = match mode {
                 "group" => (String::new(), s.group_name.clone(), s.name.clone()),
                 "value" => (s.group_name.clone(), s.name.clone(), s.value_text.clone().unwrap_or_default()),
                 _ => (s.group_name.clone(), s.name.clone(), String::new()),
             };
-            let img = led::render_scribble(&top, &main, &bottom, s.muted).to_vec();
-            if self.shown.scribbles[i].as_ref() != Some(&img) {
-                self.job.push_back(Step::Scribble(i, img));
+            let key: ScribbleKey = (top, main, bottom, s.muted);
+            if self.shown.scribbles[i].as_ref() != Some(&key) {
+                let img = led::render_scribble(&key.0, &key.1, &key.2, key.3).to_vec();
+                self.job.push_back(Step::Scribble(i, img, key));
             }
         }
         Ok(())
@@ -117,11 +141,46 @@ impl GoxlrAdapter {
                 x.request(protocol::Command::SetButtonStates, &s)?;
                 self.shown.states = Some(s);
             }
-            Step::Scribble(i, img) => {
+            Step::Style(i, gradient, meter) => {
+                x.request(protocol::Command::SetFaderDisplayMode(i as u8), &[gradient, meter])?;
+                self.shown.styles[i] = Some((gradient, meter));
+            }
+            Step::Scribble(i, img, key) => {
                 x.request(protocol::Command::SetScribble(i as u8), &img)?;
-                self.shown.scribbles[i] = Some(img);
+                self.shown.scribbles[i] = Some(key);
             }
         }
+        Ok(())
+    }
+
+    /// Writes the probe pattern per phase and restores the normal display at the end.
+    fn run_probe(&mut self, x: &mut Goxlr, bus: &Bus) -> Result<()> {
+        let Some(p) = self.probe.as_mut() else { return Ok(()) };
+        let phase = (p.started.elapsed().as_secs_f32() / PROBE_PHASE.as_secs_f32()) as usize;
+        if p.phase == Some(phase) {
+            return Ok(());
+        }
+        let fader = p.fader;
+        if phase >= PROBE_STYLES.len() {
+            // restore what was shown before
+            self.probe = None;
+            if let Some(map) = self.shown.colours.clone() {
+                x.request(protocol::Command::SetColourMap, &map)?;
+            }
+            for (i, st) in self.shown.styles.clone().iter().enumerate() {
+                if let Some((g, m)) = st {
+                    x.request(protocol::Command::SetFaderDisplayMode(i as u8), &[*g, *m])?;
+                }
+            }
+            bus.log(LogLevel::Info, "LED-Probe beendet, Anzeige wiederhergestellt");
+            return Ok(());
+        }
+        p.phase = Some(phase);
+        let base = self.shown.colours.clone().unwrap_or_else(|| vec![0; led::COLOUR_MAP_LEN]);
+        x.request(protocol::Command::SetColourMap, &led::probe_map(&base, fader))?;
+        let (g, m) = PROBE_STYLES[phase];
+        x.request(protocol::Command::SetFaderDisplayMode(fader as u8), &[g, m])?;
+        bus.log(LogLevel::Info, format!("LED-Probe Phase {} von 3: Stil gradient={g} meter={m}", phase + 1));
         Ok(())
     }
 
@@ -219,6 +278,10 @@ impl ControllerDevice for GoxlrAdapter {
                         }
                     }
                     ControllerCmd::SetSlots { slots, leds, brightness, scribble } => display = Some((slots, leds, brightness, scribble)),
+                    ControllerCmd::LedProbe { fader } => {
+                        self.probe = Some(Probe { fader: fader.min(3), started: Instant::now(), phase: None });
+                        bus.log(LogLevel::Info, format!("LED-Probe an Fader {}: {} s je Stil (Verlauf, Zwei Farben, Meter)", fader + 1, PROBE_PHASE.as_secs()));
+                    }
                     ControllerCmd::MicMonitor(v) => {
                         // live follow of the Wave Link slider; also kept for the rewrite after a reset
                         self.device.volumes.insert("mic_monitor".into(), v as i64);
@@ -241,7 +304,12 @@ impl ControllerDevice for GoxlrAdapter {
                     bus.log(LogLevel::Warn, format!("GoXLR Anzeige: {e:#}"));
                 }
             }
-            if let Some(step) = self.job.pop_front() {
+            if self.probe.is_some() {
+                if let Err(e) = self.run_probe(&mut x, bus) {
+                    bus.log(LogLevel::Warn, format!("LED-Probe: {e:#}"));
+                    self.probe = None;
+                }
+            } else if let Some(step) = self.job.pop_front() {
                 bus.beats.beat(Thread::Goxlr, "Anzeige schreiben");
                 if let Err(e) = self.run_step(&mut x, step) {
                     bus.log(LogLevel::Warn, format!("GoXLR Anzeige: {e:#}"));

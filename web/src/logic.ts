@@ -1,5 +1,6 @@
 // Reine Logik ohne UI: Kurven, Validierung, Warnungen.
 import type { Config, Curve, Group, Slot } from './api';
+import { validateLedConfig } from './ledlogic';
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -135,6 +136,7 @@ export function validateConfig(c: Config): string[] {
       if (a.type === 'group.select' && !ids.has(String(a.id))) e.push(`Encoder ${name} (${dir}): Gruppe „${String(a.id)}“ existiert nicht`);
     }
   }
+  e.push(...validateLedConfig(c));
   return e;
 }
 
@@ -172,12 +174,12 @@ export function nextGroupId(groups: Group[]): string {
 }
 
 export function emptySlot(): Slot {
-  return { name: null, channel: null, mix: null, color: null, curve: { type: 'linear' }, min: 0, max: 1 };
+  return { name: null, channel: null, mix: null, color: null, curve: { type: 'linear' }, min: 0, max: 1, fader_led: null };
 }
 
 export function newGroup(id: string): Group {
   return {
-    id, name: 'Neue Gruppe', kind: 'mix', channel: null, mix: null, alt: null, color: null,
+    id, name: 'Neue Gruppe', kind: 'mix', channel: null, mix: null, alt: null, color: null, fader_led: null,
     slots: [emptySlot(), emptySlot(), emptySlot(), emptySlot()],
   };
 }

@@ -4,10 +4,11 @@
 //! `Effect`s come out. Adapters (GoXLR, Wave Link, API) translate. This keeps the fader/echo/touch
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
-use crate::model::{Action, Config, DeviceConfig, Group, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
+use crate::faderled::{self, FaderLedView};
+use crate::model::{Action, Config, DeviceConfig, FaderLed, Group, LedMode, LedSource, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
 use serde::Serialize;
 use std::{
-    collections::{BTreeSet, VecDeque},
+    collections::{BTreeSet, HashMap, VecDeque},
     time::{Duration, Instant},
 };
 
@@ -192,8 +193,26 @@ pub enum ControllerEvent {
     MicLevel(u16),
 }
 
+/// A Wave Link level meter: `channel` (optionally in one mix, `sub`) or `mix`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct MeterKey {
+    pub kind: String,
+    pub id: String,
+    pub sub: Option<String>,
+}
+
+pub fn meter_key(t: &Target) -> MeterKey {
+    match t {
+        Target::Cell { channel, mix } => MeterKey { kind: "channel".into(), id: channel.clone(), sub: Some(mix.clone()) },
+        Target::Channel { channel } => MeterKey { kind: "channel".into(), id: channel.clone(), sub: None },
+        Target::Mix { mix } => MeterKey { kind: "mix".into(), id: mix.clone(), sub: None },
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum AudioEvent {
+    /// Peak (max of left/right, 0..1) of subscribed meters.
+    Meter(Vec<(MeterKey, f32)>),
     State(ConnState),
     Matrix(Matrix),
     Channel(ChannelPatch),
@@ -209,6 +228,8 @@ pub struct SlotView {
     /// Only filled when `display.scribble == "value"`.
     pub value_text: Option<String>,
     pub group_name: String,
+    /// What the fader's LED bar shows (style and the two colours written to the device).
+    pub led: FaderLedView,
 }
 
 /// Lighting of one controller button: `colour` is `#RRGGBB`; `on` = bright, otherwise dimmed.
@@ -227,10 +248,14 @@ pub enum ControllerCmd {
     ApplyDevice(crate::model::DeviceConfig),
     /// Mic Monitor level (0..=255) of the direct monitoring, followed live from Wave Link.
     MicMonitor(u8),
+    /// Development probe: all 14 colour slots of a fader get distinct colours, in three display styles.
+    LedProbe { fader: usize },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum AudioCmd {
+    /// The set of level meters to be subscribed (the adapter diffs against what it has).
+    Meters(Vec<MeterKey>),
     SetLevel { target: Target, level: f32 },
     SetMuted { target: Target, muted: bool },
 }
@@ -281,6 +306,7 @@ pub struct SlotSnapshot {
     pub fader: u8,
     pub muted: bool,
     pub touched: bool,
+    pub led: FaderLedView,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -349,6 +375,42 @@ pub struct Engine {
     mon_sent: Option<u8>,
     mon_pending: Option<u8>,
     mon_last_sent: Option<Instant>,
+    clock: Instant,
+    last_display_emit: Option<Instant>,
+    display_pending: bool,
+    meters: HashMap<MeterKey, f32>,
+    meter_subs: Vec<MeterKey>,
+    led_test: Option<LedTest>,
+}
+
+/// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
+struct LedTest {
+    slot: usize,
+    led: FaderLed,
+    started: Instant,
+    until: Instant,
+    sweep: bool,
+    last_step: Option<Instant>,
+    restore: u8,
+    restored: bool,
+}
+
+const DISPLAY_MIN_INTERVAL: Duration = Duration::from_millis(125);
+const LED_TEST_SECS: u64 = 12;
+
+/// Motor position (0..=255) of the test sweep after `sec` seconds: up, short hold, down.
+pub fn sweep_value(sec: f32) -> u8 {
+    let p = if sec < 1.5 { sec / 1.5 } else if sec < 1.8 { 1.0 } else { 1.0 - (sec - 1.8) / 1.5 };
+    (p.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+fn same_but_led(a: &[SlotView], b: &[SlotView]) -> bool {
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| {
+            let mut x = x.clone();
+            x.led = y.led.clone();
+            x == *y
+        })
 }
 
 impl Engine {
@@ -369,6 +431,12 @@ impl Engine {
             mon_sent: None,
             mon_pending: None,
             mon_last_sent: None,
+            clock: Instant::now(),
+            last_display_emit: None,
+            display_pending: false,
+            meters: HashMap::new(),
+            meter_subs: Vec::new(),
+            led_test: None,
         }
     }
 
@@ -422,13 +490,16 @@ impl Engine {
                 let value_text = (self.cfg.display.scribble == "value")
                     .then(|| t.as_ref().and_then(|t| self.matrix.level(t)).map(|l| format!("{:.0}%", l * 100.0)))
                     .flatten();
+                let color = cfg.color.clone().or_else(|| group.and_then(|g| g.color.clone()));
+                let led = self.led_view(i, color.as_deref().unwrap_or(faderled::DEFAULT_COLOUR));
                 SlotView {
                     index: i,
                     name,
-                    color: cfg.color.or_else(|| group.and_then(|g| g.color.clone())),
+                    color,
                     muted,
                     value_text,
                     group_name: group.map(|g| g.name.clone()).unwrap_or_default(),
+                    led,
                 }
             })
             .collect()
@@ -464,21 +535,146 @@ impl Engine {
             .collect()
     }
 
-    fn refresh_display(&mut self, fx: &mut Vec<Effect>) {
-        let v = self.views();
-        let leds = self.leds(&v);
-        let key = (v, leds);
-        if self.last_view.as_ref() != Some(&key) {
-            self.last_view = Some(key.clone());
-            fx.push(Effect::Controller(ControllerCmd::SetSlots {
-                slots: key.0,
-                leds: key.1,
-                brightness: self.cfg.display.brightness,
-                scribble: self.cfg.display.scribble.clone(),
-            }));
+    /// LED setting of a slot: a running test, then slot, then group, then the global default.
+    fn led_for(&self, slot: usize) -> FaderLed {
+        if let Some(t) = &self.led_test {
+            if t.slot == slot {
+                return t.led.clone();
+            }
+        }
+        self.slot_cfg(slot)
+            .fader_led
+            .or_else(|| self.active().and_then(|g| g.fader_led.clone()))
+            .unwrap_or_else(|| self.cfg.display.fader_led.clone())
+    }
+
+    /// What the LED bar shows for a slot right now (the value only matters in relative mode).
+    fn led_view(&self, slot: usize, base: &str) -> FaderLedView {
+        let led = self.led_for(slot);
+        let value = match led.source {
+            LedSource::Position => self.slots[slot].hw as f32 / 255.0,
+            LedSource::Level => self.target(slot).and_then(|t| self.meters.get(&meter_key(&t)).copied()).unwrap_or(0.0),
+        };
+        faderled::compute(&led, base, value, self.cfg.display.fader_led_swap)
+    }
+
+    /// Subscribes exactly the meters that a relative/level LED needs.
+    fn refresh_meters(&mut self, fx: &mut Vec<Effect>) {
+        if !self.wl_ready {
+            return;
+        }
+        let mut want = BTreeSet::new();
+        for s in 0..SLOTS {
+            let led = self.led_for(s);
+            if led.mode == LedMode::Relative && led.source == LedSource::Level && !led.stops.is_empty() {
+                if let Some(t) = self.target(s) {
+                    want.insert(meter_key(&t));
+                }
+            }
+        }
+        let want: Vec<MeterKey> = want.into_iter().collect();
+        if want != self.meter_subs {
+            self.meter_subs = want.clone();
+            fx.push(Effect::Audio(AudioCmd::Meters(want)));
         }
     }
 
+    fn refresh_display(&mut self, fx: &mut Vec<Effect>) {
+        self.refresh_meters(fx);
+        let v = self.views();
+        let leds = self.leds(&v);
+        let key = (v, leds);
+        if self.last_view.as_ref() == Some(&key) {
+            self.display_pending = false;
+            return;
+        }
+        // a changing LED colour (relative mode) must not flood the device: at most ~8 writes per second
+        let only_led = self.last_view.as_ref().is_some_and(|(old, old_leds)| *old_leds == key.1 && same_but_led(old, &key.0));
+        if only_led && self.last_display_emit.is_some_and(|t| self.clock.duration_since(t) < DISPLAY_MIN_INTERVAL) {
+            self.display_pending = true;
+            return;
+        }
+        self.display_pending = false;
+        self.last_display_emit = Some(self.clock);
+        self.last_view = Some(key.clone());
+        fx.push(Effect::Controller(ControllerCmd::SetSlots {
+            slots: key.0,
+            leds: key.1,
+            brightness: self.cfg.display.brightness,
+            scribble: self.cfg.display.scribble.clone(),
+        }));
+    }
+
+    // -------------------------------------------------------- LED test
+
+    /// Shows `led` on `slot` for a while (optionally sweeping the motor fader); replaces a running test.
+    pub fn led_test(&mut self, slot: usize, led: FaderLed, sweep: bool, now: Instant) -> Result<Vec<Effect>, Vec<String>> {
+        let mut errors = led.check();
+        if slot >= SLOTS {
+            errors.push("slot muss 0..3 sein".into());
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+        self.clock = now;
+        let mut fx = Vec::new();
+        if self.led_test.is_some() {
+            self.finish_led_test(now, &mut fx);
+        }
+        let restore = self.slots[slot].hw;
+        self.led_test = Some(LedTest { slot, led, started: now, until: now + Duration::from_secs(LED_TEST_SECS), sweep, last_step: None, restore, restored: false });
+        fx.push(Effect::Log(LogLevel::Info, format!("LED-Test auf Slot {} ({} s{})", slot + 1, LED_TEST_SECS, if sweep { ", mit Fahrt" } else { "" })));
+        self.refresh_display(&mut fx);
+        fx.push(Effect::Publish);
+        Ok(fx)
+    }
+
+    pub fn led_test_stop(&mut self, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        self.finish_led_test(now, &mut fx);
+        fx
+    }
+
+    fn finish_led_test(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        let Some(t) = self.led_test.take() else { return };
+        if t.sweep {
+            self.sync_slot(t.slot, now, true, fx); // the fader goes back to where Wave Link has it
+        }
+        self.refresh_display(fx);
+        fx.push(Effect::Publish);
+    }
+
+    fn led_test_tick(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        let (slot, step) = {
+            let Some(t) = self.led_test.as_mut() else { return };
+            if now >= t.until {
+                self.finish_led_test(now, fx);
+                return;
+            }
+            if !t.sweep {
+                return;
+            }
+            let sec = now.duration_since(t.started).as_secs_f32();
+            let step = if sec < 3.3 {
+                if t.last_step.is_none_or(|l| now.duration_since(l) >= Duration::from_millis(60)) {
+                    t.last_step = Some(now);
+                    Some(sweep_value(sec))
+                } else {
+                    None
+                }
+            } else if !t.restored {
+                t.restored = true;
+                Some(t.restore)
+            } else {
+                None
+            };
+            (t.slot, step)
+        };
+        if let Some(v) = step {
+            self.motor(slot, v, now, fx);
+        }
+    }
     // -------------------------------------------------------- motor
 
     fn motor(&mut self, slot: usize, value: u8, now: Instant, fx: &mut Vec<Effect>) {
@@ -573,8 +769,17 @@ impl Engine {
     // -------------------------------------------------------- events
 
     pub fn tick(&mut self, now: Instant) -> Vec<Effect> {
+        self.clock = now;
         let mut fx = Vec::new();
         self.mon_tick(now, &mut fx);
+        self.led_test_tick(now, &mut fx);
+        if self.display_pending {
+            let n = fx.len();
+            self.refresh_display(&mut fx);
+            if fx.len() > n {
+                fx.push(Effect::Publish);
+            }
+        }
         for s in 0..SLOTS {
             if self.slots[s].pending.is_some() {
                 let before = fx.len();
@@ -592,6 +797,7 @@ impl Engine {
     }
 
     pub fn controller_event(&mut self, ev: ControllerEvent, now: Instant) -> Vec<Effect> {
+        self.clock = now;
         let mut fx = Vec::new();
         match ev {
             ControllerEvent::State(s) => {
@@ -624,6 +830,7 @@ impl Engine {
                     return fx;
                 }
                 self.slots[slot].hw = value;
+                self.refresh_display(&mut fx); // a relative LED colour follows the position, also during motor travel
                 if let Some(until) = self.slots[slot].motor_until {
                     if now < until {
                         fx.push(Effect::Publish); // motor travel: show it, do not forward
@@ -671,9 +878,26 @@ impl Engine {
     }
 
     pub fn audio_event(&mut self, ev: AudioEvent, now: Instant) -> Vec<Effect> {
+        self.clock = now;
         let mut fx = Vec::new();
         match ev {
+            AudioEvent::Meter(list) => {
+                let mut changed = false;
+                for (k, v) in list {
+                    if self.meters.insert(k, v) != Some(v) {
+                        changed = true;
+                    }
+                }
+                if changed {
+                    let n = fx.len();
+                    self.refresh_display(&mut fx);
+                    if fx.len() > n {
+                        fx.push(Effect::Publish);
+                    }
+                }
+            }
             AudioEvent::State(s) => {
+                self.meter_subs.clear(); // a new connection starts without subscriptions
                 self.conn_wl = s;
                 if s != ConnState::Connected {
                     self.wl_ready = false;
@@ -737,6 +961,7 @@ impl Engine {
 
     /// A new configuration (API, file change, restore). Keeps the active group if it still exists.
     pub fn set_config(&mut self, mut cfg: Config, now: Instant) -> Vec<Effect> {
+        self.clock = now;
         let mut fx = Vec::new();
         if cfg.active_group.as_ref().is_none_or(|a| cfg.group(a).is_none()) {
             cfg.active_group = cfg.groups.first().map(|g| g.id.clone());
@@ -759,6 +984,7 @@ impl Engine {
     // -------------------------------------------------------- actions
 
     fn select_group(&mut self, id: &str, now: Instant, fx: &mut Vec<Effect>) {
+        self.led_test = None; // a test belongs to the group that was active when it started
         if self.cfg.group(id).is_none() {
             fx.push(Effect::Log(LogLevel::Warn, format!("Gruppe `{id}` existiert nicht")));
             return;
@@ -773,6 +999,7 @@ impl Engine {
     }
 
     pub fn action(&mut self, a: Action, _source: Source, now: Instant) -> Vec<Effect> {
+        self.clock = now;
         let mut fx = Vec::new();
         match a {
             Action::Noop => {}
@@ -1051,6 +1278,7 @@ impl Engine {
                     level,
                     muted: views[i].muted,
                     touched: self.touched(i, now),
+                    led: views[i].led.clone(),
                     target: t,
                 }
             })
@@ -1137,7 +1365,7 @@ pub fn autofill_monitoring(cfg: &Config, m: &Matrix) -> Option<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Curve, GroupKind};
+    use crate::model::{ColourStop, Curve, FaderStyle, GroupKind};
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -1649,4 +1877,182 @@ mod tests {
         assert_eq!(filled.monitoring.monitor_mix, "Personal");
         assert!(autofill_monitoring(&filled, &m).is_none());
         assert!(filled.validate().is_empty());
+    }
+
+    // ------------------------------------------------------------ fader LEDs
+
+    fn gyr() -> Vec<ColourStop> {
+        [(0.0, "#00FF00"), (0.5, "#FFFF00"), (1.0, "#FF0000")].iter().map(|(p, c)| ColourStop { pos: *p, color: (*c).into() }).collect()
+    }
+
+    fn two(a: &str, b: &str) -> Vec<ColourStop> {
+        vec![ColourStop { pos: 0.0, color: a.into() }, ColourStop { pos: 1.0, color: b.into() }]
+    }
+
+    fn with_cfg(e: &mut Engine, t: Instant, f: impl FnOnce(&mut Config)) -> Vec<Effect> {
+        let mut c = e.config().clone();
+        f(&mut c);
+        e.set_config(c, t)
+    }
+
+    fn last_slots(fx: &[Effect]) -> Option<Vec<SlotView>> {
+        fx.iter().rev().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None })
+    }
+
+    fn moves(fx: &[Effect]) -> Vec<(usize, u8)> {
+        motors(fx)
+    }
+
+    #[test]
+    fn default_led_is_the_slot_colour_in_gradient_style() {
+        let (e, t0) = engine();
+        let led = e.snapshot(t0).slots[0].led.clone();
+        assert_eq!(led.style, FaderStyle::Gradient);
+        assert_eq!((led.colour_one.as_str(), led.colour_two.as_str()), ("#2EBD59", "#2EBD59"));
+    }
+
+    #[test]
+    fn static_led_writes_first_and_last_stop_and_the_style() {
+        let (mut e, t0) = engine();
+        let fx = with_cfg(&mut e, t0 + ms(1000), |c| {
+            c.groups[0].fader_led = Some(FaderLed { style: FaderStyle::TwoColour, stops: gyr(), ..FaderLed::default() });
+        });
+        let s = last_slots(&fx).expect("the display is rewritten");
+        assert_eq!(s[0].led.style, FaderStyle::TwoColour);
+        assert_eq!((s[0].led.colour_one.as_str(), s[0].led.colour_two.as_str()), ("#00FF00", "#FF0000"));
+    }
+
+    #[test]
+    fn slot_overrides_group_overrides_the_default() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1000), |c| {
+            c.display.fader_led = FaderLed { stops: two("#111111", "#222222"), ..FaderLed::default() };
+        });
+        assert_eq!(e.snapshot(t0).slots[0].led.colour_one, "#111111", "global default");
+        with_cfg(&mut e, t0 + ms(1100), |c| c.groups[0].fader_led = Some(FaderLed { stops: two("#333333", "#444444"), ..FaderLed::default() }));
+        assert_eq!(e.snapshot(t0).slots[0].led.colour_one, "#333333", "group wins over the default");
+        with_cfg(&mut e, t0 + ms(1200), |c| c.groups[0].slots[1].fader_led = Some(FaderLed { style: FaderStyle::Meter, stops: two("#555555", "#666666"), ..FaderLed::default() }));
+        let s = e.snapshot(t0).slots;
+        assert_eq!(s[0].led.colour_one, "#333333");
+        assert_eq!((s[1].led.colour_one.as_str(), s[1].led.style), ("#555555", FaderStyle::Meter), "slot wins over the group");
+        assert_eq!(s[2].led.colour_one, "#333333");
+    }
+
+    #[test]
+    fn swap_exchanges_colour_one_and_two() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1000), |c| {
+            c.display.fader_led = FaderLed { stops: two("#000001", "#000002"), ..FaderLed::default() };
+            c.display.fader_led_swap = true;
+        });
+        let l = e.snapshot(t0).slots[0].led.clone();
+        assert_eq!((l.colour_one.as_str(), l.colour_two.as_str()), ("#000002", "#000001"));
+    }
+
+    #[test]
+    fn relative_led_follows_the_position_and_is_rate_limited() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1000), |c| {
+            c.groups[0].fader_led = Some(FaderLed { mode: LedMode::Relative, source: LedSource::Position, stops: gyr(), ..FaderLed::default() });
+        });
+        let t = t0 + ms(3000);
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 255 }, t);
+        assert_eq!(last_slots(&fx).unwrap()[0].led.colour_one, "#FF0000", "top = red");
+        // 50 ms later: the colour would change again, but the device is not flooded
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 128 }, t + ms(50));
+        assert!(last_slots(&fx).is_none());
+        let fx = e.tick(t + ms(200));
+        assert_eq!(last_slots(&fx).unwrap()[0].led.colour_one, "#FFFF00", "the newest colour follows with the next tick");
+        // a move inside the same sixteenth does not change the colour: nothing to write
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 130 }, t + ms(400));
+        let fx2 = e.tick(t + ms(600));
+        assert!(last_slots(&fx).is_none() && last_slots(&fx2).is_none());
+    }
+
+    #[test]
+    fn rate_limiting_never_delays_other_display_changes() {
+        let (mut e, t0) = engine();
+        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(5));
+        assert!(last_slots(&fx).is_some(), "a mute LED shows at once, even right after the previous write");
+    }
+
+    #[test]
+    fn level_driven_led_subscribes_to_exactly_the_needed_meters() {
+        let (mut e, t0) = engine();
+        let fx = with_cfg(&mut e, t0 + ms(1000), |c| {
+            c.groups[0].slots[0].fader_led = Some(FaderLed { mode: LedMode::Relative, source: LedSource::Level, stops: gyr(), ..FaderLed::default() });
+        });
+        let want = MeterKey { kind: "channel".into(), id: "c1".into(), sub: Some("m1".into()) };
+        assert!(fx.contains(&Effect::Audio(AudioCmd::Meters(vec![want.clone()]))));
+        // a meter value drives the colour
+        let fx = e.audio_event(AudioEvent::Meter(vec![(want.clone(), 1.0)]), t0 + ms(2000));
+        assert_eq!(last_slots(&fx).unwrap()[0].led.colour_one, "#FF0000");
+        let fx = e.audio_event(AudioEvent::Meter(vec![(want.clone(), 0.0)]), t0 + ms(2300));
+        assert_eq!(last_slots(&fx).unwrap()[0].led.colour_one, "#00FF00");
+        // leaving the group (g2 has no level LED) unsubscribes again
+        let fx = e.action(Action::GroupSelect { id: "g2".into() }, Source::Web, t0 + ms(3000));
+        assert!(fx.contains(&Effect::Audio(AudioCmd::Meters(vec![]))));
+        // a new Wave Link connection starts without subscriptions and asks again
+        e.action(Action::GroupSelect { id: "g1".into() }, Source::Web, t0 + ms(3100));
+        e.audio_event(AudioEvent::State(ConnState::Disconnected), t0 + ms(3200));
+        let fx = e.audio_event(AudioEvent::Matrix(matrix()), t0 + ms(3300));
+        assert!(fx.contains(&Effect::Audio(AudioCmd::Meters(vec![want]))));
+    }
+
+    #[test]
+    fn static_leds_never_subscribe_to_meters() {
+        let (mut e, t0) = engine();
+        let fx = with_cfg(&mut e, t0 + ms(1000), |c| c.display.fader_led = FaderLed { stops: gyr(), ..FaderLed::default() });
+        assert!(!fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::Meters(m)) if !m.is_empty())));
+    }
+
+    #[test]
+    fn led_test_shows_the_setting_sweeps_the_motor_and_restores() {
+        let (mut e, t0) = engine();
+        let t = t0 + ms(2000);
+        let led = FaderLed { mode: LedMode::Static, stops: two("#0000FF", "#FF00FF"), ..FaderLed::default() };
+        let fx = e.led_test(2, led.clone(), true, t).unwrap();
+        let s = last_slots(&fx).unwrap();
+        assert_eq!(s[2].led.colour_one, "#0000FF");
+        assert_eq!(s[0].led.colour_one, "#2EBD59", "only the tested slot changes");
+        // the sweep moves the motor up, and back to the original position afterwards
+        let up = e.tick(t + ms(1500));
+        assert_eq!(moves(&up), vec![(2, 255)]);
+        let down = e.tick(t + ms(3000));
+        assert_eq!(moves(&down).len(), 1);
+        assert!(moves(&down)[0].1 < 255);
+        let back = e.tick(t + ms(3500));
+        assert_eq!(moves(&back), vec![(2, 0)], "the fader returns to where it was (it was at 0: Music has no cell)");
+        // after 12 s the test ends by itself and the configured look returns
+        let end = e.tick(t + ms(12_100));
+        assert_eq!(last_slots(&end).unwrap()[2].led.colour_one, "#2EBD59");
+        assert!(e.led_test.is_none());
+    }
+
+    #[test]
+    fn led_test_can_be_stopped_and_rejects_bad_input() {
+        let (mut e, t0) = engine();
+        let bad = FaderLed { stops: vec![ColourStop { pos: 0.0, color: "red".into() }, ColourStop { pos: 1.0, color: "#FF0000".into() }], ..FaderLed::default() };
+        assert!(e.led_test(0, bad, false, t0).is_err());
+        assert!(e.led_test(9, FaderLed::default(), false, t0).is_err());
+        let led = FaderLed { stops: two("#010203", "#040506"), ..FaderLed::default() };
+        e.led_test(1, led, false, t0 + ms(100)).unwrap();
+        assert_eq!(e.snapshot(t0).slots[1].led.colour_one, "#010203");
+        e.tick(t0 + ms(300)); // the device write follows the rate limit
+        let fx = e.led_test_stop(t0 + ms(500));
+        assert_eq!(last_slots(&fx).unwrap()[1].led.colour_one, "#2EBD59");
+        assert!(moves(&fx).is_empty(), "no sweep: no motor movement");
+        // switching group ends a test as well
+        e.led_test(1, FaderLed { stops: two("#010203", "#040506"), ..FaderLed::default() }, false, t0 + ms(600)).unwrap();
+        e.action(Action::GroupSelect { id: "g2".into() }, Source::Web, t0 + ms(700));
+        assert!(e.led_test.is_none());
+    }
+
+    #[test]
+    fn sweep_goes_up_holds_and_comes_down() {
+        assert_eq!(sweep_value(0.0), 0);
+        assert_eq!(sweep_value(1.5), 255);
+        assert_eq!(sweep_value(1.7), 255);
+        assert!(sweep_value(2.5) > 0 && sweep_value(2.5) < 255);
+        assert_eq!(sweep_value(3.3), 0);
     }}

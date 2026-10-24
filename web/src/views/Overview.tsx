@@ -1,4 +1,6 @@
-import { api, errorLines, type Conn, type SlotState } from '../api';
+import { useState } from 'preact/hooks';
+import { api, errorLines, type Conn, type LogEntry, type MonitorMode, type MonitoringState, type SlotState } from '../api';
+import { FaderLedBar } from '../components/FaderLedBar';
 import { Meter, PageHeader, Status } from '../components/ui';
 import { notify, useStore, working } from '../store';
 
@@ -9,16 +11,121 @@ function FaderCard({ slot }: { slot: SlotState }) {
   return (
     <div class={`fader${slot.muted ? ' muted' : ''}${empty ? ' empty' : ''}`} style={{ '--swatch': slot.color ?? undefined } as never}>
       <div class="fader-name" title={slot.name ?? ''}>{empty ? `Slot ${slot.index + 1} (leer)` : slot.name ?? `Slot ${slot.index + 1}`}</div>
-      <div class="fader-track" role="meter" aria-label={`Fader ${slot.index + 1}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-        <div class="fader-fill" style={{ height: `${pct}%` }} />
+      <div class="fader-body">
+        {slot.led && <FaderLedBar state={slot.led} value={slot.fader / 255} label={`LED-Leiste Fader ${slot.index + 1}`} />}
+        <div class="fader-track" role="meter" aria-label={`Fader ${slot.index + 1}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+          <div class="fader-fill" style={{ height: `${pct}%` }} />
+        </div>
       </div>
-      <div class="fader-value">{levelPct === null ? '–' : `${levelPct} %`}</div>
-      <div class="muted mono">Fader {slot.fader}</div>
+      <div class="fader-value" title="Pegel in Wave Link">{levelPct === null ? '–' : `${levelPct} %`}</div>
+      <div class="muted mono">Fader {pct} % ({slot.fader})</div>
       <div class="tags">
         {slot.muted && <span class="tag mute">Stumm</span>}
         {slot.touched && <span class="tag on">Berührt</span>}
       </div>
     </div>
+  );
+}
+
+const MODES: { id: MonitorMode; label: string }[] = [
+  { id: 'wavelink', label: 'Wave Link' },
+  { id: 'direct', label: 'Direct' },
+];
+
+function MonitoringPanel({ mon, wavelink }: { mon: MonitoringState | undefined; wavelink: Conn }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string[]>([]);
+
+  async function setMode(mode: MonitorMode) {
+    setBusy(true);
+    setErr([]);
+    try {
+      await api.postAction({ type: 'monitoring.mode', mode });
+    } catch (e) {
+      setErr(errorLines(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!mon) {
+    return (
+      <section class="panel">
+        <h2>Monitoring</h2>
+        <p class="muted">Keine Monitoring-Daten von der Bridge.</p>
+      </section>
+    );
+  }
+  const unset = !mon.mic_channel || !mon.monitor_mix;
+  const offline = wavelink !== 'connected';
+  return (
+    <section class="panel">
+      <h2>Monitoring</h2>
+      <div class="row" role="group" aria-label="Monitoring-Modus">
+        {MODES.map((m) => (
+          <button key={m.id} type="button" class={mon.mode === m.id ? 'primary' : undefined} aria-pressed={mon.mode === m.id} disabled={busy || unset} onClick={() => mon.mode !== m.id && void setMode(m.id)}>
+            {m.label}
+          </button>
+        ))}
+        <span class="muted">Aktuell: {mon.mode === 'direct' ? 'Direct (GoXLR direkt auf Kopfhörer)' : 'Wave Link'}</span>
+      </div>
+      {err.length > 0 && <div class="alert alert-error" role="alert" style={{ marginTop: '8px', marginBottom: 0 }}>{err[0]}</div>}
+      {unset ? (
+        <p class="hint" style={{ marginTop: '8px' }}>
+          Nicht eingerichtet: Mikrofon-Kanal oder Monitor-Mix fehlt. <a href="#/geraet">Auf der Seite Gerät einrichten</a>.
+        </p>
+      ) : (
+        <dl class="kv" style={{ marginTop: '12px' }}>
+          <dt>Kanal und Mix</dt>
+          <dd>
+            {mon.resolved
+              ? <Status state="connected" label="In Wave Link gefunden" />
+              : <Status state="error" label={offline ? 'Wave Link nicht verbunden' : 'Nicht gefunden'} />}
+            <div class="muted">{mon.mic_channel} in {mon.monitor_mix}</div>
+          </dd>
+          <dt>Mikrofon im Mix</dt>
+          <dd>{mon.cell_present ? (mon.level === null ? 'Zelle vorhanden' : `Pegel ${Math.round(mon.level * 100)} %`) : 'Keine Zelle'}</dd>
+          <dt>Mic Monitor</dt>
+          <dd>{mon.mode === 'direct' ? `${mon.volume} von 255` : 'Aus'}</dd>
+          <dt>Dein Mute</dt>
+          <dd>{mon.user_mute ? <span class="tag mute">Stumm</span> : 'Nein'}</dd>
+        </dl>
+      )}
+      {mon.mode === 'direct' && !unset && (
+        <p class="hint">Direct: Das Mikrofon ist im Monitor-Mix absichtlich stumm gesetzt, damit du dich nicht doppelt hörst.</p>
+      )}
+    </section>
+  );
+}
+
+const fmtTime = (t: string) => {
+  const d = new Date(t);
+  return Number.isNaN(d.getTime()) ? t : d.toLocaleTimeString('de-DE');
+};
+
+function Warnings({ logs }: { logs: LogEntry[] }) {
+  const items = logs.filter((l) => l.level === 'warn' || l.level === 'error').slice(-5).reverse();
+  return (
+    <section class="panel">
+      <div class="row">
+        <h2 style={{ margin: 0 }}>Letzte Warnungen</h2>
+        <span class="spacer" />
+        <a href="#/system">Log auf der Seite System</a>
+      </div>
+      {items.length === 0 ? (
+        <p class="muted" style={{ marginTop: '8px' }}>Keine Warnungen</p>
+      ) : (
+        <ul class="warn-list" style={{ marginTop: '8px' }} aria-live="polite">
+          {items.map((l, i) => (
+            <li key={`${l.time}-${i}`}>
+              <span class="t">{fmtTime(l.time)}</span>
+              <span class={`lv ${l.level}`}>{l.level === 'error' ? 'Fehler' : 'Warnung'}</span>
+              <span class="m">{l.msg}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </section>
   );
 }
 
@@ -58,31 +165,34 @@ export function OverviewView() {
                 </dd>
                 {snap.goxlr && (<><dt>Firmware</dt><dd>{snap.goxlr.firmware}</dd><dt>Seriennummer</dt><dd class="mono">{snap.goxlr.serial}</dd></>)}
               </dl>
-            </section>
-            <section class="panel">
-              <h2>Aktive Gruppe</h2>
-              <label class="field">
-                <span class="field-label">Gruppe</span>
-                <select value={snap.active_group} onChange={(e) => void selectGroup((e.target as HTMLSelectElement).value)}>
-                  {(cfg?.groups ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
-                  {!(cfg?.groups ?? []).some((g) => g.id === snap.active_group) && <option value={snap.active_group}>{snap.active_group}</option>}
-                </select>
-              </label>
-              <h3>Mikrofon-Pegel</h3>
+              <h3 style={{ marginTop: '16px' }}>Mikrofon-Pegel</h3>
               {snap.goxlr ? (
                 <div class="row">
                   <div class="spacer"><Meter value={snap.goxlr.mic_level / 100} label="Mikrofon-Pegel" /></div>
-                  <span class="mono">{snap.goxlr.mic_level}</span>
+                  <span class="mono">{snap.goxlr.mic_level} %</span>
                 </div>
               ) : (
                 <p class="muted">GoXLR nicht verbunden.</p>
               )}
             </section>
+            <MonitoringPanel mon={snap.monitoring} wavelink={snap.connections.wavelink} />
           </div>
           <section class="panel">
-            <h2>Fader</h2>
-            <div class="faders">{snap.slots.map((sl) => <FaderCard key={sl.index} slot={sl} />)}</div>
+            <div class="row">
+              <h2 style={{ margin: 0 }}>Fader</h2>
+              <span class="spacer" />
+              <label class="row" style={{ gap: '8px' }}>
+                <span class="field-label">Aktive Gruppe</span>
+                <select value={snap.active_group} style={{ width: '200px' }} onChange={(e) => void selectGroup((e.target as HTMLSelectElement).value)}>
+                  {(cfg?.groups ?? []).map((g) => <option key={g.id} value={g.id}>{g.name}</option>)}
+                  {!(cfg?.groups ?? []).some((g) => g.id === snap.active_group) && <option value={snap.active_group}>{snap.active_group}</option>}
+                </select>
+              </label>
+            </div>
+            <div class="faders" style={{ marginTop: '12px' }}>{snap.slots.map((sl) => <FaderCard key={sl.index} slot={sl} />)}</div>
+            <p class="hint" style={{ marginTop: '8px' }}>Links die LED-Leiste, wie sie am Gerät geschrieben ist, rechts die Faderposition. Der Wert darunter ist der Pegel in Wave Link.</p>
           </section>
+          <Warnings logs={s.logs} />
           <section class="panel">
             <h2>Gedrückte Tasten</h2>
             <div class="tags" aria-live="polite">

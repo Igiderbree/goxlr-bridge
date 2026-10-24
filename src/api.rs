@@ -216,6 +216,29 @@ async fn restore_backup(State(st): State<Arc<Shared>>, Path(name): Path<String>)
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn led_test(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let slot = body["slot"].as_u64().filter(|s| *s < 4).ok_or_else(|| invalid(vec!["slot muss 0..3 sein".into()]))? as usize;
+    let led: crate::model::FaderLed = serde_json::from_value(body["led"].clone()).map_err(|e| invalid(vec![format!("ungültiges led: {e}")]))?;
+    let errors = led.check();
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
+    let sweep = body["sweep"].as_bool().unwrap_or(false);
+    let _ = st.tx.send(Msg::LedTest { slot, led, sweep });
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn led_probe(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let fader = body["fader"].as_u64().filter(|s| *s < 4).ok_or_else(|| invalid(vec!["fader muss 0..3 sein".into()]))? as usize;
+    let _ = st.tx.send(Msg::LedProbe { fader });
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn led_test_stop(State(st): State<Arc<Shared>>) -> Json<Value> {
+    let _ = st.tx.send(Msg::LedTestStop);
+    Json(json!({ "ok": true }))
+}
+
 async fn device_apply(State(st): State<Arc<Shared>>) -> Json<Value> {
     let _ = st.tx.send(Msg::Action { action: Action::DeviceReapply, source: Source::Web, reply: None });
     Json(json!({ "ok": true }))
@@ -363,6 +386,8 @@ pub fn router(st: Arc<Shared>) -> Router {
         .route("/api/backups", get(backups))
         .route("/api/backups/:name/restore", post(restore_backup))
         .route("/api/device/apply", post(device_apply))
+        .route("/api/led/test", post(led_test).delete(led_test_stop))
+        .route("/api/led/probe", post(led_probe))
         .route("/api/logs", get(logs))
         .route("/api/streamdeck", get(streamdeck))
         .route("/api/streamdeck/plugin", get(streamdeck_plugin))

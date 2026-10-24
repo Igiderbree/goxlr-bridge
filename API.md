@@ -40,14 +40,14 @@ Fader 0..255 → x = wert/255 → Kurve → y → `level = min + y*(max-min)` (W
 ### Slot
 ```json
 {"name":"Musik","channel":"<id>|null","mix":"<id>|null","color":"#3B82F6|null",
- "curve":{"type":"linear"},"min":0.0,"max":1.0}
+ "curve":{"type":"linear"},"min":0.0,"max":1.0,"fader_led":null}
 ```
 `name` leer/`null` = Name aus Wave Link.
 
 ### Group
 ```json
 {"id":"g1","name":"Personal Mix","kind":"mix","channel":null,"mix":"<id>","alt":"g2|null",
- "color":"#3B82F6|null","slots":[Slot,Slot,Slot,Slot]}
+ "color":"#3B82F6|null","fader_led":null,"slots":[Slot,Slot,Slot,Slot]}
 ```
 - `kind`:
   - `"mix"`: `mix` gesetzt; Slot *i* = `slots[i].channel` in diesem Mix.
@@ -84,7 +84,8 @@ Flaches Objekt mit `type` und Parametern. Registry (`GET /api/actions`) listet a
    "volumes": {"system":255,"mic":255,"headphones":100},
    "faders": ["line_in","console","sample","music"]
  },
- "display": {"brightness": 100, "scribble": "name"},
+ "display": {"brightness": 100, "scribble": "name", "fader_led": FaderLed, "fader_led_swap": false},
+ "led_templates": [],
  "monitoring": {"mic_channel":"Chat Mic (2- TC-HELICON GoXLR)","monitor_mix":"Personal Mix","mode":"wavelink",
                 "trim_db":0.0,"curve":{"type":"linear"},"saved_muted":null,"user_mute":false},
  "groups": [Group, ...],
@@ -114,6 +115,25 @@ Zwei Wege, sich im Kopfhörer zu hören; Wave Link bleibt die Einstellstelle.
 - `saved_muted` / `user_mute` sind Laufzeitzustand (werden gespeichert); `mode` überlebt Neustart und GoXLR-Reset. Beim sauberen Beenden macht die Bridge Direct rückgängig (Mic im Monitor-Mix wie vorher, GoXLR-Route aus), loggt das und behält `mode`.
 - `PUT /api/config` darf `mode` nicht ersetzen wollen: Umschalten nur über die Action `monitoring.mode`.
 
+### Fader-LEDs (LED-Leiste neben den Fadern)
+Hardware (aus dem goxlr-utility): pro Fader **zwei Farben** (Farbe 1 = unten, Farbe 2 = oben, Annahme, siehe `display.fader_led_swap`) und ein **Anzeigestil**.
+Die Leiste zeigt immer die Faderposition (die Hardware leuchtet bis zur Position, auch bei Motorfahrt). Mehrstufige Verläufe, einzelne LEDs oder ein frei setzbarer Meter-Balken sind in der Hardware **nicht** vorgesehen.
+
+```json
+{"style":"gradient","mode":"static","source":"position",
+ "stops":[{"pos":0.0,"color":"#00FF00"},{"pos":1.0,"color":"#FF0000"}]}
+```
+- `style`: `two_colour` (Hardware-Bytes gradient=0, meter=0), `gradient` (1/0), `meter` (0/1: die Hardware zeigt dabei den Pegel des Fader-Kanals im GoXLR selbst, nicht den aus Wave Link), `gradient_meter` (1/1).
+- `mode`:
+  - `static`: Farbe 1 = erster Stützpunkt, Farbe 2 = letzter Stützpunkt, die Hardware rechnet den Verlauf unten -> oben (feste Farben). Mehr als 2 Stützpunkte: nur erster und letzter wirken; für mehrere Stützpunkte `relative` verwenden.
+  - `relative`: Die Bridge berechnet aus einem Wert (0..1) die Farbe über **alle** Stützpunkte (linear) und schreibt sie bei Änderung (Farbe 1 = Farbe 2 = berechnete Farbe; auf 16 Stufen gerundet, höchstens ca. 8 Schreibvorgänge pro Sekunde).
+- `source` (nur `relative`): `position` = Faderposition 0..1, `level` = echter Wave-Link-Pegel des Slot-Ziels (Peak aus `levelMeterChanged`, 0..1). Die Balkenlänge bleibt die Faderposition, der Pegel wirkt als **Farbe**.
+- Farbformel `relative` (Bridge und Vorschau müssen gleich rechnen): Wert `v` (0..1) wird auf Sechzehntel gerundet (`round(v*16)/16`), dann lineare Interpolation je RGB-Kanal zwischen den benachbarten Stützpunkten (vor dem ersten bzw. nach dem letzten Stützpunkt: dessen Farbe).
+- `stops`: leer = einfarbig in Slot-/Gruppenfarbe (bzw. Standardgrün). Sonst 2 bis 8 Stützpunkte, `pos` streng aufsteigend in 0..1, `color` `#RRGGBB`.
+- Auflösung je Slot: `slot.fader_led` vor `group.fader_led` vor `display.fader_led`.
+- Konfiguration: `groups[].fader_led`, `groups[].slots[].fader_led` (jeweils `null` = erben), `display.fader_led` (Standard), `display.fader_led_swap` (bool: Farbe 1/2 vertauschen, falls die Hardware sie andersherum zeigt), `led_templates`: `[{"id":"t1","name":"Mein Verlauf","led":FaderLed}]` (eigene Vorlagen; fertige Vorlagen liefert die Oberfläche selbst).
+- Snapshot je Slot: `"led": {"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"}` = was gerade an das Gerät geschrieben ist (für die Live-Darstellung: Balken bis `fader`/255, Farben je nach Stil).
+- `POST /api/led/test` Body `{"slot":0,"led":FaderLed,"sweep":true}`: zeigt die Darstellung 12 s lang am Gerät (überschreibt die Konfiguration des Slots nur vorübergehend); mit `sweep` fährt der Motorfader dabei 0 -> 100 % -> 0 und danach auf seine Position zurück. `DELETE /api/led/test` beendet den Test sofort. Antwort `{"ok":true}`; `422` bei ungültigem `led`.
 ### Snapshot (`GET /api/state` und WebSocket `state`)
 ```json
 {
@@ -124,7 +144,8 @@ Zwei Wege, sich im Kopfhörer zu hören; Wave Link bleibt die Einstellstelle.
  "active_group": "g1",
  "slots": [
    {"index":0,"name":"Chat","color":"#3B82F6","target":{"kind":"cell","channel":"..","mix":".."},
-    "level":0.82,"fader":210,"muted":false,"touched":false}
+    "level":0.82,"fader":210,"muted":false,"touched":false,
+    "led":{"style":"gradient","colour_one":"#00FF00","colour_two":"#FF0000"}}
  ],
  "buttons_pressed": ["Fader1Mute"],
  "matrix": {
@@ -158,6 +179,8 @@ Zwei Wege, sich im Kopfhörer zu hören; Wave Link bleibt die Einstellstelle.
 | `GET /api/streamdeck/plugin` | `.streamDeckPlugin`-Datei |
 | `GET /api/system` | `{"version","config_path","autostart":{"enabled":false}}` |
 | `POST /api/system/autostart` | Body `{"enabled":bool}` |
+| `POST /api/led/test` / `DELETE /api/led/test` | LED-Darstellung am Gerät testen (siehe Fader-LEDs) |
+| `POST /api/led/probe` | Entwicklung: Body `{"fader":0..3}`, schreibt ein Farbmuster in alle 14 Farbplätze eines Faders (3 Stile je 7 s) und stellt danach die Anzeige wieder her |
 
 ## WebSocket `GET /api/ws[?token=..]`
 

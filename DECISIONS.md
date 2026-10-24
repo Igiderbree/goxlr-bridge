@@ -130,3 +130,26 @@ Git 2.55 per winget installiert (auf Wunsch). Das Repository beginnt mit dem Sna
 - **Sauberes Beenden (Tray "Beenden"):** Direct wird rückgängig gemacht: Mic im Monitor-Mix auf `saved_muted` (nie stumm ohne Log), GoXLR-Route aus, Eintrag im Log; `mode = direct` bleibt gespeichert. Hartes Beenden (Prozess killen/Absturz) lässt Direct bis zum nächsten Start aktiv (getestet: wird wieder gesetzt).
 - **Namen statt Ids:** `mic_channel`/`monitor_mix` sind Wave-Link-Namen (ohne Groß-/Kleinschreibung); beim ersten Kontakt vorbelegt. Dein Mikrofon heißt in Wave Link inzwischen "Mic".
 - **Gefundener Fehler nebenbei:** Die Log-Kurve der Weboberfläche war das Gegenteil der Bridge (log1p statt Audio-Taper). Angeglichen und getestet.
+
+## D23 Stream-Deck-Plugin aufgeräumt (Aufgabe 2)
+Das offizielle Wave-Link-Plugin (3.4.0) bietet: Wave Control (Wave-Gerät stumm/Gain), Audio Effect, Channel Level (Pegel/Mute je Kanal, Taste und Dial), Add to Channel,
+Channel Audio Effect, Mix Level, Mix Output Device, Output Control, Main Output Device, Soundboard (Quelle: lokalisierte Aktionsnamen in `...\com.elgato.wave-link.sdPlugin\en.json`;
+das Manifest ist von Elgato verschlüsselt). Dubletten entfernt: "Slot stumm" und "Beliebige Action" (Letzteres ist per Weboberfläche und GoXLR-Tasten möglich).
+Unser Plugin enthält nur noch, was das offizielle nicht kann: Fadergruppe wählen, Nächste/Vorherige Gruppe, Ansicht umschalten (gedimmt ohne `alt`), Monitoring-Modus (Taste zeigt den aktiven
+Modus), Bridge-Status (Verbindungen, Druck öffnet die Weboberfläche). Der Dial "Slot Pegel" bleibt als Ausnahme: Er folgt dem aktiven Gruppen-Slot und ist daher kein Duplikat zum Channel-Level-Dial.
+
+## D24 Fader-LEDs: was die Hardware kann (Aufgabe 3a/3b)
+Aus dem goxlr-utility: Anzeigestil `FaderDisplayStyle` = TwoColour, Gradient, Meter, GradientMeter, gesendet als zwei Bytes (gradient, meter) = (0,0), (1,0), (0,1), (1,1) per `SetFaderDisplayMode`
+(das Utility kommentiert den Befehl mit "Seemingly broken?"; am Gerät nahm er ihn fehlerfrei an, ob er sichtbar wirkt, kann nur der Nutzer sehen).
+Farben: nur ZWEI je Fader (Colour 0/1); die 12 zusätzlichen Einträge der Farbkarte ab Firmware 1.3.40 beschreibt das Utility nie. Die Bridge schreibt wie das Utility nur Eintrag 0 und 1 (vorher füllte ich alle 14 mit einer Farbe).
+Folgerungen: (1) Mehrstufige Verläufe, einzelne LEDs und ein frei setzbarer Balken sind nicht möglich. (2) Die Leiste zeigt in Gradient/TwoColour von selbst die Faderposition (Kanal-Lautstärke), auch bei Motorfahrt: nichts zu tun.
+(3) Der "Meter"-Stil zeigt den Pegel, den das GoXLR selbst misst (Fader-Kanäle ohne Audio zeigen nichts).
+Umsetzung: `static` = die beiden Endfarben, die Hardware rechnet den Verlauf; `relative` = die Bridge rechnet aus einem Wert die Farbe über alle Stützpunkte, schreibt Farbe 1 = Farbe 2 (auf Sechzehntel gerundet, höchstens ca. 8 Schreibvorgänge/s).
+Annahme (nicht verifiziert): Farbe 1 = unten, Farbe 2 = oben. Falls die Leiste andersherum aussieht: `display.fader_led_swap`.
+
+## D25 Echte Pegel als Farbe (Aufgabe 3c)
+`levelMeterChanged` ist abonnierbar, wenn man die Form des offiziellen Plugins nutzt: `{"levelMeterChanged":{"id":"<konkrete Id>","subId":"<Mix-Id, nur bei Kanal im Mix>","isEnabled":true,"type":"channel|mix|input|output"}}`
+(ich hatte vorher `id:"all"` versucht, das lehnt Wave Link ab). Nachrichten: `{"channels":[{"id","subId?","levelLeftPercentage","levelRightPercentage"}]}`, Werte 0..1, nur bei Änderung.
+Die Hardware kann die Balkenlänge aber nicht frei setzen, daher gibt es keine echte Pegelanzeige als Balken. Umgesetzt ist "Pegel als Farbe" (`source: level`): Die Balkenlänge bleibt die Faderposition, die Farbe folgt dem Wave-Link-Peak.
+Die Bridge abonniert nur die Meter, die ein Level-LED der aktiven Gruppe braucht (und kündigt sie bei Gruppenwechsel). Verifiziert: Abo mit `subId` wird angenommen; Pegel unter Signal habe ich nicht gesehen (nichts gespielt, nicht gesprochen).
+Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).

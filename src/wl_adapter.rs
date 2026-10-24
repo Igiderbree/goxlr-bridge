@@ -2,7 +2,7 @@
 //! applies level/mute commands (JSON-RPC over the local WebSocket, see wavelink.rs).
 
 use crate::adapters::{AudioBackend, Bus, Thread};
-use crate::engine::{AudioCmd, AudioEvent, CellPatch, ChannelPatch, ConnState, LogLevel, MCell, MChannel, MMix, Matrix, MixPatch};
+use crate::engine::{AudioCmd, AudioEvent, CellPatch, ChannelPatch, ConnState, LogLevel, MCell, MChannel, MMix, Matrix, MeterKey, MixPatch};
 use crate::model::Target;
 use crate::wavelink::Client;
 use anyhow::Result;
@@ -87,8 +87,43 @@ fn fetch(c: &mut Client) -> Result<Matrix> {
     Ok(Matrix { channels: parse_channels(&channels), mixes: parse_mixes(&mixes) })
 }
 
-fn apply(c: &mut Client, cmd: &AudioCmd) -> Result<()> {
+/// Subscribes/unsubscribes level meters so that exactly `want` is active (the official plugin's
+/// format: a concrete id, `subId` only for a channel inside one mix).
+fn sync_meters(c: &mut Client, subscribed: &mut Vec<MeterKey>, want: &[MeterKey]) -> Result<()> {
+    let sub = |k: &MeterKey, on: bool| {
+        let mut m = json!({ "id": k.id, "isEnabled": on, "type": k.kind });
+        if let Some(s) = &k.sub {
+            m["subId"] = json!(s);
+        }
+        json!({ "levelMeterChanged": m })
+    };
+    for k in subscribed.clone().iter().filter(|k| !want.contains(k)) {
+        let _ = c.call("setSubscription", sub(k, false));
+        subscribed.retain(|x| x != k);
+    }
+    let add: Vec<&MeterKey> = want.iter().filter(|k| !subscribed.contains(k)).collect();
+    for k in add {
+        c.call("setSubscription", sub(k, true))?;
+        subscribed.push(k.clone());
+    }
+    Ok(())
+}
+
+/// Peak (max of left/right, 0..1) per meter of a `levelMeterChanged` notification.
+pub fn parse_meters(p: &Value) -> Vec<(MeterKey, f32)> {
+    let mut out = Vec::new();
+    for (list, kind) in [("channels", "channel"), ("mixes", "mix")] {
+        for e in p[list].as_array().into_iter().flatten() {
+            let level = f(&e["levelLeftPercentage"]).unwrap_or(0.0).max(f(&e["levelRightPercentage"]).unwrap_or(0.0)).clamp(0.0, 1.0);
+            out.push((MeterKey { kind: kind.into(), id: s(&e["id"]), sub: e["subId"].as_str().map(str::to_owned) }, level));
+        }
+    }
+    out
+}
+
+fn apply(c: &mut Client, cmd: &AudioCmd, subscribed: &mut Vec<MeterKey>) -> Result<()> {
     let (method, params) = match cmd {
+        AudioCmd::Meters(want) => return sync_meters(c, subscribed, want),
         AudioCmd::SetLevel { target, level } => match target {
             Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "level": level }] })),
             Target::Channel { channel } => ("setChannel", json!({ "id": channel, "level": level })),
@@ -119,6 +154,7 @@ impl AudioBackend for WaveLinkAdapter {
         bus.audio(AudioEvent::Matrix(matrix.clone()));
         c.set_read_timeout(Duration::from_millis(25))?;
         let mut queue: Vec<Value> = std::mem::take(&mut c.pending);
+        let mut subscribed: Vec<MeterKey> = Vec::new();
         bus.beats.set_active(Thread::WaveLink, true);
         struct Off(std::sync::Arc<crate::adapters::Beats>);
         impl Drop for Off {
@@ -134,7 +170,7 @@ impl AudioBackend for WaveLinkAdapter {
             bus.beats.beat(Thread::WaveLink, "Warten");
             while let Ok(cmd) = cmds.try_recv() {
                 bus.beats.beat(Thread::WaveLink, "Befehl senden");
-                if let Err(e) = apply(&mut c, &cmd) {
+                if let Err(e) = apply(&mut c, &cmd, &mut subscribed) {
                     let msg = format!("{e:#}");
                     if msg.contains("rpc error") {
                         bus.log(LogLevel::Warn, format!("Wave Link lehnt Befehl ab: {msg}"));
@@ -153,6 +189,12 @@ impl AudioBackend for WaveLinkAdapter {
             match m["method"].as_str().unwrap_or_default() {
                 "channelChanged" => bus.audio(AudioEvent::Channel(parse_channel_patch(p))),
                 "mixChanged" => bus.audio(AudioEvent::Mix(parse_mix_patch(p))),
+                "levelMeterChanged" => {
+                    let list = parse_meters(p);
+                    if !list.is_empty() {
+                        bus.audio(AudioEvent::Meter(list));
+                    }
+                }
                 "channelsChanged" => {
                     matrix.channels = parse_channels(p);
                     bus.audio(AudioEvent::Matrix(matrix.clone()));
@@ -202,5 +244,19 @@ mod tests {
     fn old_spec_mix_id_is_accepted() {
         let v: Value = serde_json::from_str(r#"{"id":"c1","mixes":[{"mixId":"m9","level":0.1}]}"#).unwrap();
         assert_eq!(parse_channel_patch(&v).mixes[0].id, "m9");
+    }
+
+    #[test]
+    fn parses_level_meter_notifications_like_the_official_plugin_sees_them() {
+        let v: Value = serde_json::from_str(
+            r#"{"channels":[{"id":"c1","subId":"m1","levelLeftPercentage":0.25,"levelRightPercentage":0.5},{"id":"c2","levelLeftPercentage":0.1,"levelRightPercentage":0}],
+                "mixes":[{"id":"m1","levelLeftPercentage":2.0,"levelRightPercentage":0}]}"#,
+        )
+        .unwrap();
+        let m = parse_meters(&v);
+        assert_eq!(m[0], (MeterKey { kind: "channel".into(), id: "c1".into(), sub: Some("m1".into()) }, 0.5), "peak of left and right");
+        assert_eq!(m[1].0, MeterKey { kind: "channel".into(), id: "c2".into(), sub: None });
+        assert_eq!(m[2], (MeterKey { kind: "mix".into(), id: "m1".into(), sub: None }, 1.0), "clamped to 1");
+        assert!(parse_meters(&json!({})).is_empty());
     }
 }

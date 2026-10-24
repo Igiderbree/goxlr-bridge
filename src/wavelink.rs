@@ -345,6 +345,45 @@ pub fn cli(args: &[String]) -> Result<()> {
             println!("{}", brief(&r));
             Ok(())
         }
+        "meter" => {
+            // development: wavelink meter <channel|mix|input|output> <name> [secs]
+            // Subscribes like the official Stream Deck plugin (concrete id, never "all") and prints the meter values.
+            let (Some(kind), Some(name)) = (args.get(1), args.get(2)) else { bail!("usage: wavelink meter <channel|mix|input|output> <name> [secs]") };
+            let secs: u64 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(6);
+            let (list, key) = match kind.as_str() {
+                "channel" => (c.call("getChannels", Value::Null)?, "channels"),
+                "mix" => (c.call("getMixes", Value::Null)?, "mixes"),
+                "input" => (c.call("getInputDevices", Value::Null)?, "inputDevices"),
+                "output" => (c.call("getOutputDevices", Value::Null)?, "outputDevices"),
+                other => bail!("unknown kind {other}"),
+            };
+            let id = list[key].as_array().into_iter().flatten().find(|x| x["name"] == *name).map(|x| x["id"].clone()).context("name not found")?;
+            let r = c.call("setSubscription", json!({ "levelMeterChanged": { "id": id, "isEnabled": true, "type": kind } }));
+            println!("setSubscription -> {}", r.as_ref().map_or_else(|e| format!("FAILED {e}"), |v| brief(v)));
+            r?;
+            c.set_read_timeout(Duration::from_millis(300))?;
+            let end = Instant::now() + Duration::from_secs(secs);
+            let (mut n, mut max_l, mut max_r) = (0, 0f64, 0f64);
+            while Instant::now() < end {
+                let Some(m) = c.read_json()? else { continue };
+                if m["method"] != "levelMeterChanged" {
+                    continue;
+                }
+                if n < 2 {
+                    println!("sample message: {}", brief(&m));
+                }
+                n += 1;
+                for group in m["params"].as_object().into_iter().flat_map(|o| o.values()) {
+                    for e in group.as_array().into_iter().flatten().filter(|e| e["id"] == id) {
+                        max_l = max_l.max(e["levelLeftPercentage"].as_f64().unwrap_or(0.0));
+                        max_r = max_r.max(e["levelRightPercentage"].as_f64().unwrap_or(0.0));
+                    }
+                }
+            }
+            println!("{n} meter messages in {secs} s; max left {max_l:.3}, max right {max_r:.3}");
+            let _ = c.call("setSubscription", json!({ "levelMeterChanged": { "id": id, "isEnabled": false, "type": kind } }));
+            Ok(())
+        }
         "set-mute" => {
             // development helper (simulates a mute click in Wave Link): wavelink set-mute <channel> <mix> <true|false>
             let (Some(ch), Some(mix), Some(muted)) = (args.get(1), args.get(2), args.get(3).and_then(|s| s.parse::<bool>().ok())) else {

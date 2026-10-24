@@ -195,6 +195,7 @@ impl Core {
             Msg::SetConfig(_) => "Konfiguration übernehmen",
             Msg::StreamdeckClients(_) => "Stream-Deck-Zähler",
             Msg::Log(..) => "Log",
+            Msg::LedTest { .. } | Msg::LedTestStop | Msg::LedProbe { .. } => "LED-Test",
             Msg::Shutdown(_) => "Beenden",
         };
         self.shared.beats.beat(Thread::Core, stage);
@@ -229,6 +230,18 @@ impl Core {
                 self.dispatch(fx, now);
             }
             Msg::Log(level, text) => self.shared.add_log(level, text),
+            Msg::LedTest { slot, led, sweep } => match self.engine.led_test(slot, led, sweep, now) {
+                Ok(fx) => self.dispatch(fx, now),
+                Err(e) => self.shared.add_log(LogLevel::Warn, format!("LED-Test abgelehnt: {}", e.join("; "))),
+            },
+            Msg::LedProbe { fader } => {
+                self.shared.add_log(LogLevel::Info, format!("LED-Probe auf Fader {}", fader + 1));
+                let _ = self.controller_tx.send(ControllerCmd::LedProbe { fader });
+            }
+            Msg::LedTestStop => {
+                let fx = self.engine.led_test_stop(now);
+                self.dispatch(fx, now);
+            }
             Msg::Shutdown(ack) => {
                 let fx = self.engine.shutdown();
                 self.dispatch(fx, now);

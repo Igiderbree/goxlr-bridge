@@ -96,6 +96,99 @@ impl Curve {
     }
 }
 
+// ---------------------------------------------------------------- fader LEDs
+
+/// Display styles the firmware knows (goxlr-utility `FaderDisplayStyle`); sent as two bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FaderStyle {
+    TwoColour,
+    #[default]
+    Gradient,
+    Meter,
+    GradientMeter,
+}
+
+impl FaderStyle {
+    /// (gradient, meter) bytes of `SetFaderDisplayMode`.
+    pub fn bytes(self) -> (u8, u8) {
+        match self {
+            FaderStyle::TwoColour => (0, 0),
+            FaderStyle::Gradient => (1, 0),
+            FaderStyle::Meter => (0, 1),
+            FaderStyle::GradientMeter => (1, 1),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedMode {
+    /// Fixed colours: the hardware draws the gradient bottom -> top.
+    #[default]
+    Static,
+    /// The bridge computes the colour from a value and rewrites it when it changes.
+    Relative,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LedSource {
+    #[default]
+    Position,
+    /// Live Wave Link level of the slot's target (meter events).
+    Level,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ColourStop {
+    pub pos: f32,
+    pub color: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FaderLed {
+    pub style: FaderStyle,
+    pub mode: LedMode,
+    pub source: LedSource,
+    /// Empty = one colour (slot/group colour). Otherwise 2..=8 stops, `pos` strictly ascending in 0..1.
+    pub stops: Vec<ColourStop>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LedTemplate {
+    pub id: String,
+    pub name: String,
+    pub led: FaderLed,
+}
+
+impl FaderLed {
+    pub fn validate(&self, ctx: &str, errors: &mut Vec<String>) {
+        if self.stops.is_empty() {
+            return;
+        }
+        if self.stops.len() < 2 || self.stops.len() > 8 {
+            errors.push(format!("{ctx}: 2 bis 8 Stützpunkte oder keine"));
+            return;
+        }
+        if self.stops.iter().any(|s| !is_color(&s.color)) {
+            errors.push(format!("{ctx}: Stützpunkt-Farben müssen #RRGGBB sein"));
+        }
+        let ok_pos = self.stops.iter().all(|s| (0.0..=1.0).contains(&s.pos));
+        if !ok_pos || !self.stops.windows(2).all(|w| w[0].pos < w[1].pos) {
+            errors.push(format!("{ctx}: Stützpunkt-Positionen müssen streng aufsteigend in 0..1 liegen"));
+        }
+    }
+
+    /// Problems with this LED setting (empty = fine); used by the API for `led/test`.
+    pub fn check(&self) -> Vec<String> {
+        let mut e = Vec::new();
+        self.validate("LED", &mut e);
+        e
+    }
+}
+
 // ---------------------------------------------------------------- groups
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -108,11 +201,13 @@ pub struct Slot {
     pub curve: Curve,
     pub min: f32,
     pub max: f32,
+    /// Overrides the group's LED setting for this slot (None = inherit).
+    pub fader_led: Option<FaderLed>,
 }
 
 impl Default for Slot {
     fn default() -> Self {
-        Slot { name: None, channel: None, mix: None, color: None, curve: Curve::Linear, min: 0.0, max: 1.0 }
+        Slot { name: None, channel: None, mix: None, color: None, curve: Curve::Linear, min: 0.0, max: 1.0, fader_led: None }
     }
 }
 
@@ -149,6 +244,7 @@ pub struct Group {
     pub mix: Option<String>,
     pub alt: Option<String>,
     pub color: Option<String>,
+    pub fader_led: Option<FaderLed>,
     pub slots: Vec<Slot>,
 }
 
@@ -162,6 +258,7 @@ impl Default for Group {
             mix: None,
             alt: None,
             color: None,
+            fader_led: None,
             slots: vec![Slot::default(); SLOTS],
         }
     }
@@ -394,11 +491,15 @@ pub struct Display {
     pub brightness: u8,
     /// name | group | value
     pub scribble: String,
+    /// Default for every fader LED bar (groups and slots may override).
+    pub fader_led: FaderLed,
+    /// Swap colour 1 / colour 2 on the device (in case the bar shows them the other way round).
+    pub fader_led_swap: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { brightness: 100, scribble: "name".into() }
+        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false }
     }
 }
 
@@ -416,6 +517,7 @@ pub struct Config {
     pub buttons: BTreeMap<String, Action>,
     pub encoders: BTreeMap<String, EncoderBinding>,
     pub monitoring: MonitoringConfig,
+    pub led_templates: Vec<LedTemplate>,
     /// Internal: default groups were filled from the Wave Link matrix once.
     pub autofill_done: bool,
     /// Internal: monitoring channel/mix names were preset from the matrix once.
@@ -446,6 +548,7 @@ impl Default for Config {
             buttons,
             encoders: BTreeMap::new(),
             monitoring: MonitoringConfig::default(),
+            led_templates: Vec::new(),
             autofill_done: false,
             monitoring_autofilled: false,
         }
@@ -505,6 +608,9 @@ impl Config {
                     e.push(format!("{ctx}: Farbe `{c}` ist kein #RRGGBB"));
                 }
             }
+            if let Some(l) = &g.fader_led {
+                l.validate(&format!("{ctx}, fader_led"), &mut e);
+            }
             if let Some(a) = &g.alt {
                 if !ids.contains(a.as_str()) || *a == g.id {
                     e.push(format!("{ctx}: alt `{a}` ist keine andere vorhandene Gruppe"));
@@ -521,6 +627,9 @@ impl Config {
                     e.push(format!("{sctx}: min/max müssen 0 <= min <= max <= 1 sein"));
                 }
                 s.curve.validate(&sctx, &mut e);
+                if let Some(l) = &s.fader_led {
+                    l.validate(&format!("{sctx}, fader_led"), &mut e);
+                }
             }
         }
         if let Some(a) = &self.active_group {
@@ -544,6 +653,20 @@ impl Config {
         }
         if m.mode == MonitorMode::Direct && (m.mic_channel.trim().is_empty() || m.monitor_mix.trim().is_empty()) {
             e.push("monitoring: Modus direct braucht Mic-Kanal und Monitor-Mix".into());
+        }
+        self.display.fader_led.validate("display.fader_led", &mut e);
+        let mut tids = BTreeSet::new();
+        if self.led_templates.len() > 50 {
+            e.push("led_templates: höchstens 50 Vorlagen".into());
+        }
+        for t in &self.led_templates {
+            if t.id.is_empty() || !tids.insert(t.id.as_str()) {
+                e.push(format!("LED-Vorlage `{}`: id leer oder doppelt", t.id));
+            }
+            if t.name.trim().is_empty() || t.name.len() > 60 {
+                e.push(format!("LED-Vorlage `{}`: Name fehlt oder ist zu lang", t.id));
+            }
+            t.led.validate(&format!("LED-Vorlage `{}`", t.id), &mut e);
         }
         for (name, b) in &self.encoders {
             if !ENCODER_NAMES.contains(&name.as_str()) {

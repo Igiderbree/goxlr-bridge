@@ -50,7 +50,8 @@ function cfg(): Config {
     timing: { touch_timeout_ms: 1, send_interval_ms: 1, motor_settle_ms: 1 },
     device: { mic: { type: 'dynamic', gain: 40 }, routing: {}, volumes: { headphones: 100 }, faders: [], neutral_effects: true },
     monitoring: { mic_channel: 'Chat Mic', monitor_mix: 'Personal Mix', mode: 'wavelink', trim_db: 0, curve: { type: 'linear' }, saved_muted: null, user_mute: false },
-    display: { brightness: 50, scribble: 'name' }, groups: [g], active_group: 'g1', buttons: {}, encoders: {},
+    display: { brightness: 50, scribble: 'name', fader_led: { style: 'gradient', mode: 'static', source: 'position', stops: [] }, fader_led_swap: false },
+    led_templates: [], groups: [g], active_group: 'g1', buttons: {}, encoders: {},
   };
 }
 

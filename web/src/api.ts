@@ -13,6 +13,27 @@ export type Curve =
   | { type: 'log'; k: number }
   | { type: 'points'; points: [number, number][] };
 
+export type FaderStyle = 'two_colour' | 'gradient' | 'meter' | 'gradient_meter';
+export type LedMode = 'static' | 'relative';
+export type LedSource = 'position' | 'level';
+export interface ColourStop {
+  pos: number;
+  color: Color;
+}
+/** Darstellung der LED-Leiste neben einem Fader (API.md, Fader-LEDs). */
+export interface FaderLed {
+  style: FaderStyle;
+  mode: LedMode;
+  source: LedSource;
+  /** Leer = einfarbig in Slot-/Gruppenfarbe. */
+  stops: ColourStop[];
+}
+export interface LedTemplate {
+  id: string;
+  name: string;
+  led: FaderLed;
+}
+
 export interface Slot {
   name: string | null;
   channel: string | null;
@@ -21,6 +42,8 @@ export interface Slot {
   curve: Curve;
   min: number;
   max: number;
+  /** null/fehlt = erben. */
+  fader_led?: FaderLed | null;
 }
 
 export type GroupKind = 'mix' | 'channel' | 'free';
@@ -33,6 +56,7 @@ export interface Group {
   mix: string | null;
   alt: string | null;
   color: Color | null;
+  fader_led?: FaderLed | null;
   slots: Slot[];
 }
 
@@ -62,7 +86,8 @@ export interface Config {
     /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
     neutral_effects: boolean;
   };
-  display: { brightness: number; scribble: ScribbleMode };
+  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean };
+  led_templates: LedTemplate[];
   monitoring: {
     /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */
     mic_channel: string;
@@ -89,6 +114,14 @@ export interface SlotState {
   fader: number;
   muted: boolean;
   touched: boolean;
+  /** Was gerade an das Gerät geschrieben ist. */
+  led?: LedState;
+}
+
+export interface LedState {
+  style: FaderStyle;
+  colour_one: Color;
+  colour_two: Color;
 }
 
 export interface MatrixChannel {
@@ -252,6 +285,8 @@ export const api = {
   logs: (limit = 200) => request<LogEntry[]>('GET', `/api/logs?limit=${limit}`),
   streamdeck: () => request<StreamDeckInfo>('GET', '/api/streamdeck'),
   system: () => request<SystemInfo>('GET', '/api/system'),
+  ledTest: (slot: number, led: FaderLed, sweep: boolean) => request<{ ok: boolean }>('POST', '/api/led/test', { slot, led, sweep }),
+  ledTestStop: () => request<{ ok: boolean }>('DELETE', '/api/led/test'),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),
 };
 

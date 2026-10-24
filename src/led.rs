@@ -31,7 +31,6 @@ const BUTTON_STARTS: [(&str, usize); 24] = [
 ];
 const SCRIBBLE_STARTS: [usize; 4] = [0, 2, 4, 6];
 const FADE_METER_STARTS: [usize; 4] = [20, 34, 48, 62];
-const FADE_METER_COLOURS: usize = 14;
 const ENCODER_STARTS: [usize; 4] = [89, 92, 95, 98]; // 3 colours each
 const LOGO: usize = 10;
 const INTERNAL_LIGHT: usize = 8;
@@ -69,9 +68,10 @@ pub fn build(slots: &[SlotView], leds: &[LedView], brightness: u8) -> Result<[u8
     for (i, s) in slots.iter().enumerate().take(4) {
         let c = scale(parse_colour(s.color.as_deref().unwrap_or("#2EBD59"))?, brightness);
         put(&mut map, SCRIBBLE_STARTS[i], c);
-        for k in 0..FADE_METER_COLOURS {
-            put(&mut map, FADE_METER_STARTS[i] + k, c);
-        }
+        // like the reference, only the first two entries of a fader's block are written
+        // (colour one = bottom, colour two = top); the other twelve are left at zero
+        put(&mut map, FADE_METER_STARTS[i], scale(parse_colour(&s.led.colour_one)?, brightness));
+        put(&mut map, FADE_METER_STARTS[i] + 1, scale(parse_colour(&s.led.colour_two)?, brightness));
     }
     for (name, start) in BUTTON_STARTS.iter() {
         let Some(led) = leds.iter().find(|l| l.button == *name) else { continue };
@@ -91,6 +91,25 @@ pub fn states_in_bit_order(leds: &[LedView]) -> [u8; 24] {
         }
     }
     out
+}
+
+// ---------------------------------------------------------------- hardware probe
+
+/// 14 clearly different colours, one per colour slot of a fader (entry k of the block).
+const PROBE_COLOURS: [[u8; 3]; 14] = [
+    [255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255], [255, 255, 255],
+    [255, 128, 0], [128, 0, 255], [255, 105, 180], [0, 128, 128], [160, 82, 45], [173, 255, 47], [128, 128, 128],
+];
+
+/// `base` with all 14 colour slots of `fader`'s block written with distinct colours: shows whether
+/// the slots beyond the first two do anything on the device (they are never written otherwise).
+pub fn probe_map(base: &[u8], fader: usize) -> Vec<u8> {
+    let mut map = base.to_vec();
+    map.resize(COLOUR_MAP_LEN, 0);
+    for (k, c) in PROBE_COLOURS.iter().enumerate() {
+        put(&mut map, FADE_METER_STARTS[fader.min(3)] + k, *c);
+    }
+    map
 }
 
 // ---------------------------------------------------------------- scribble rendering
@@ -211,7 +230,28 @@ mod tests {
     use super::*;
 
     fn view(i: usize, colour: &str) -> SlotView {
-        SlotView { index: i, name: format!("S{i}"), color: Some(colour.into()), muted: false, value_text: None, group_name: "G".into() }
+        SlotView {
+            index: i,
+            name: format!("S{i}"),
+            color: Some(colour.into()),
+            muted: false,
+            value_text: None,
+            group_name: "G".into(),
+            led: crate::faderled::FaderLedView { style: crate::model::FaderStyle::Gradient, colour_one: colour.into(), colour_two: colour.into() },
+        }
+    }
+
+    #[test]
+    fn probe_map_writes_all_fourteen_slots_of_one_fader_only() {
+        let base = vec![7u8; COLOUR_MAP_LEN];
+        let m = probe_map(&base, 1);
+        for k in 0..14 {
+            let at = (34 + k) * 4;
+            assert_ne!(&m[at..at + 4], &[7, 7, 7, 7], "slot {k} of fader 2 is written");
+        }
+        assert_eq!(&m[34 * 4..34 * 4 + 4], &[0, 0, 255, 0], "slot 0 is red (blue, green, red, 0)");
+        assert_eq!(&m[..34 * 4], &base[..34 * 4], "everything before is untouched");
+        assert_eq!(&m[48 * 4..], &base[48 * 4..], "the next fader's block is untouched");
     }
 
     #[test]
