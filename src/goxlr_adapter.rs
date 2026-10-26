@@ -190,6 +190,9 @@ impl GoxlrAdapter {
     }
 }
 
+/// When the configuration is written again after connecting (see `session`).
+const REWRITE_AFTER_CONNECT: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(20)];
+
 fn find_goxlr(api: &tusb::Api) -> Result<u32> {
     api.devices()?
         .iter()
@@ -256,6 +259,12 @@ impl ControllerDevice for GoxlrAdapter {
         let mut seen_resets = x.device_resets;
         let mut level_at = Instant::now();
         let mut level_primed = false;
+        // Right after the GoXLR appears (cold start, PC restart) its audio side registers with
+        // Windows a moment later and can lose the routing without the command counter jumping
+        // (observed 2026-10-26: no headphone audio until the configuration was written again).
+        // So the same configuration is written twice more; same values, nothing jumps.
+        let connected_at = Instant::now();
+        let mut rewrites: Vec<Duration> = REWRITE_AFTER_CONNECT.to_vec();
         bus.controller(ControllerEvent::State(ConnState::Connected));
 
         loop {
@@ -315,6 +324,15 @@ impl ControllerDevice for GoxlrAdapter {
                     bus.log(LogLevel::Warn, format!("GoXLR Anzeige: {e:#}"));
                     self.forget_display();
                 }
+            }
+
+            // ---- settle rewrites after connecting
+            if rewrites.first().is_some_and(|d| connected_at.elapsed() >= *d) {
+                let d = rewrites.remove(0);
+                bus.beats.beat(Thread::Goxlr, "Konfiguration nachschreiben");
+                self.apply_device(&mut x)?;
+                self.forget_display();
+                bus.log(LogLevel::Info, format!("GoXLR-Konfiguration {} s nach dem Verbinden erneut geschrieben (Absicherung beim Start)", d.as_secs()));
             }
 
             // ---- the device restarted behind our back: write everything again
