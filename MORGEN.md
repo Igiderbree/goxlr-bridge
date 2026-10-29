@@ -117,6 +117,11 @@ Mit echtem Standby (machst du selbst):
 5. Stream Deck +: Aktion auf einen Dial legen, Ziel wählen. Drehen ändert den Pegel (Anzeige in %), Drücken schaltet stumm.
 6. Halten testen: Stumm „stumm solange gedrückt“ → gedrückt halten = stumm, loslassen = vorher.
 
+### Fader auf 0 beim Abdunkeln
+1. Licht & Anzeige: Schalter „Fader dabei auf 0 fahren“ ist an (Standard). „Testen: 5 Sekunden dunkel“ drücken.
+2. Erwartet: LEDs aus, danach fahren alle vier Fader nach unten; nach 5 s fahren sie auf ihre Positionen zurück. Die Pegel in Wave Link ändern sich dabei nicht.
+3. Log: `… abgedunkelt in … ms, Fader auf 0, Ersatzsignal gestoppt`.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

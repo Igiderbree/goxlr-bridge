@@ -103,7 +103,7 @@ export interface Config {
     /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
     neutral_effects: boolean;
   };
-  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean; dark_on_sleep?: boolean; dark_on_lock?: boolean };
+  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean; dark_on_sleep?: boolean; dark_on_lock?: boolean; dark_faders_down?: boolean };
   led_templates: LedTemplate[];
   monitoring: {
     /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */

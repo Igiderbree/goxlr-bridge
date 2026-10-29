@@ -153,6 +153,7 @@ function DarkPanel() {
   if (!cfg) return null;
   const sleep = cfg.display.dark_on_sleep ?? true;
   const lock = cfg.display.dark_on_lock ?? false;
+  const faders = cfg.display.dark_faders_down ?? true;
   const local = s.session?.local !== false;
   async function test() {
     setBusy(true);
@@ -177,6 +178,10 @@ function DarkPanel() {
       <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
         <input type="checkbox" checked={lock} onChange={(e) => edit((c) => { c.display.dark_on_lock = (e.target as HTMLInputElement).checked; })} />
         <span>Auch bei Bildschirmsperre und wenn der Bildschirm ausgeht</span>
+      </label>
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={faders} onChange={(e) => edit((c) => { c.display.dark_faders_down = (e.target as HTMLInputElement).checked; })} />
+        <span>Fader dabei auf 0 fahren (beim Aufwachen zurück)</span>
       </label>
       <p class="hint">Vorher gehen alle Tasten-LEDs, Fader-Leisten und Scribbles aus und das Ersatzsignal der Pegelanzeige stoppt. Beim Aufwachen bzw. Entsperren prüft die Bridge den GoXLR, schreibt Konfiguration und Anzeige neu und verbindet Wave Link neu. Im Log steht jeweils, wie lange das Abdunkeln gedauert hat.</p>
       {local && <button type="button" disabled={busy} onClick={() => void test()}>Testen: 5 Sekunden dunkel</button>}

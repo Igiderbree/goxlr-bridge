@@ -84,6 +84,10 @@ pub struct GoxlrAdapter {
     power: Arc<crate::power::PowerGate>,
     power_handled: u64,
     dark: bool,
+    /// Fader positions before they went down to 0 (dark), restored on wake-up.
+    parked: Option<[u8; 4]>,
+    /// Fader readings until then are motor travel of dark/wake, not a hand on the fader.
+    faders_quiet_until: Option<Instant>,
     /// The newest wanted display, kept while dark and written again on wake-up.
     last_display: Option<(Vec<SlotView>, Vec<LedView>, u8, String)>,
 }
@@ -100,12 +104,14 @@ impl GoxlrAdapter {
             power,
             power_handled: 0,
             dark: false,
+            parked: None,
+            faders_quiet_until: None,
             last_display: None,
         }
     }
 
     /// A dark/light request of the power handler, before anything else in the loop.
-    fn power_step(&mut self, x: &mut Goxlr, bus: &Bus, new_format: bool) -> Result<()> {
+    fn power_step(&mut self, x: &mut Goxlr, bus: &Bus, new_format: bool, faders: &[Channel; 4], positions: [u8; 4]) -> Result<()> {
         let Some((dark, generation)) = self.power.pending(self.power_handled) else { return Ok(()) };
         self.power_handled = generation;
         if dark {
@@ -119,9 +125,23 @@ impl GoxlrAdapter {
             for i in 0..4 {
                 self.run_step(x, Step::Scribble(i, led::dark_scribble().to_vec(), (String::new(), String::new(), String::new(), false)))?;
             }
+            // lights first, then the motors (the fader channels carry no audio, see belegung.rs)
+            if self.power.faders_down() && self.parked.is_none() {
+                for ch in faders {
+                    x.set_channel_volume(*ch as u8, 0)?;
+                }
+                self.parked = Some(positions);
+                self.faders_quiet_until = Some(Instant::now() + FADER_TRAVEL);
+            }
             self.dark = true;
         } else {
             self.dark = false;
+            if let Some(p) = self.parked.take() {
+                for (ch, v) in faders.iter().zip(p) {
+                    x.set_channel_volume(*ch as u8, v)?;
+                }
+                self.faders_quiet_until = Some(Instant::now() + FADER_TRAVEL);
+            }
             self.forget_display();
             if let Some((slots, leds, brightness, mode)) = self.last_display.clone() {
                 self.plan_display(&slots, &leds, brightness, &mode, new_format)?;
@@ -234,6 +254,9 @@ impl GoxlrAdapter {
     }
 }
 
+/// Motor travel of the dark/wake fader move; readings within it are not forwarded.
+const FADER_TRAVEL: Duration = Duration::from_millis(1200);
+
 /// When the configuration is written again after connecting (see `session`).
 const REWRITE_AFTER_CONNECT: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(20)];
 
@@ -278,6 +301,8 @@ impl ControllerDevice for GoxlrAdapter {
         self.resets.clear();
         self.power_handled = 0;
         self.dark = false;
+        self.parked = None;
+        self.faders_quiet_until = None;
 
         let api = tusb::Api::load()?;
         let index = find_goxlr(&api)?;
@@ -317,7 +342,7 @@ impl ControllerDevice for GoxlrAdapter {
             if bus.stopped() {
                 return Ok(());
             }
-            self.power_step(&mut x, bus, new_format)?;
+            self.power_step(&mut x, bus, new_format, &faders, last.volumes)?;
             bus.beats.beat(Thread::Goxlr, "Befehle");
             if std::env::var("GXB_TEST_STALL").is_ok() {
                 bus.beats.beat(Thread::Goxlr, "Testhaenger");
@@ -328,7 +353,9 @@ impl ControllerDevice for GoxlrAdapter {
             while let Ok(cmd) = cmds.try_recv() {
                 match cmd {
                     ControllerCmd::MotorFader { slot, value } => {
-                        if let Some(ch) = faders.get(slot) {
+                        if let Some(p) = self.parked.as_mut().filter(|_| slot < 4) {
+                            p[slot] = value; // dark: the fader stays down, the newest position comes back on wake-up
+                        } else if let Some(ch) = faders.get(slot) {
                             bus.beats.beat(Thread::Goxlr, "Motor");
                             x.set_channel_volume(*ch as u8, value)?;
                         }
@@ -420,8 +447,10 @@ impl ControllerDevice for GoxlrAdapter {
             bus.beats.beat(Thread::Goxlr, "Abfrage");
             let s = x.button_states()?;
             if s != last {
+                // dark, or motor travel of dark/wake: not a hand on the fader, Wave Link stays as it is
+                let quiet = self.dark || self.faders_quiet_until.is_some_and(|t| Instant::now() < t);
                 for (i, (a, b)) in last.volumes.iter().zip(s.volumes).enumerate() {
-                    if *a != b {
+                    if *a != b && !quiet {
                         bus.controller(ControllerEvent::FaderMoved { slot: i, value: b });
                     }
                 }

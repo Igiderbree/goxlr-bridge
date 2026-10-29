@@ -718,11 +718,13 @@ pub struct Display {
     pub dark_on_sleep: bool,
     /// Also dark while the screen is locked or the display is off.
     pub dark_on_lock: bool,
+    /// While dark, the motor faders go down to 0 and come back on wake-up.
+    pub dark_faders_down: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false, level_sim: false, dark_on_sleep: true, dark_on_lock: false }
+        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false, level_sim: false, dark_on_sleep: true, dark_on_lock: false, dark_faders_down: true }
     }
 }
 

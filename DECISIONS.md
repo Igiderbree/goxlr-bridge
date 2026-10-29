@@ -219,6 +219,7 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - **Zustandsautomat** (`PowerState`, rein und getestet): dunkel, solange ein Grund besteht (Standby/Shutdown mit Schalter 1, Sperre/Bildschirm aus mit Schalter 2). Gesperrt aufwachen bleibt dunkel bis zum Entsperren.
 - **Watchdog**: Standby wird nicht mehr als Hänger gewertet (siehe Commit „Watchdog: Standby nicht als Hänger werten“, beobachtet am 29.10.).
 - Ersatzsignal: Der Runner der Pegelanzeige gilt als „aus“, solange es dunkel ist (Hilfsprozess beendet, Stille).
+- Fader auf 0 (Wunsch des Nutzers, `display.dark_faders_down`, Standard an): nach LEDs und Scribbles fährt der GoXLR-Thread die vier Fader-Kanäle auf 0 und merkt sich die Positionen. Unbedenklich, weil Game/Chat/Music/Sample laut Belegung nirgendwohin geroutet sind. Solange es dunkel ist und 1,2 s nach dem Hin- und Rückweg werden Faderwerte nicht als Handbewegung gemeldet (Wave Link bleibt unverändert); Motorbefehle der Engine im Dunkeln aktualisieren nur die gemerkte Position. Beim Aufwachen fahren die Fader zurück, danach gleicht der Matrix-Abgleich der Wave-Link-Neuverbindung ohnehin alles ab.
 
 
 ## D33 Stream Deck: Aktion „Ziel steuern“ (Runde 6, Teil 3)

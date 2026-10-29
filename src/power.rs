@@ -115,6 +115,7 @@ impl PowerState {
 #[derive(Default)]
 pub struct PowerGate {
     dark: AtomicBool,
+    faders_down: AtomicBool,
     requested: AtomicU64,
     done: Mutex<u64>,
     cv: Condvar,
@@ -123,6 +124,15 @@ pub struct PowerGate {
 impl PowerGate {
     pub fn is_dark(&self) -> bool {
         self.dark.load(Ordering::SeqCst)
+    }
+
+    /// Whether the next dark request also moves the faders down (setting `dark_faders_down`).
+    pub fn set_faders_down(&self, v: bool) {
+        self.faders_down.store(v, Ordering::SeqCst);
+    }
+
+    pub fn faders_down(&self) -> bool {
+        self.faders_down.load(Ordering::SeqCst)
     }
 
     pub fn request(&self, dark: bool) -> u64 {
@@ -168,6 +178,7 @@ pub const DARK_WAIT: Duration = Duration::from_millis(1500);
 pub fn handle(shared: &Shared, ev: PowerEvent) {
     let opts = {
         let d = &shared.config.read_ok().display;
+        shared.power.set_faders_down(d.dark_faders_down);
         PowerOpts { dark_on_sleep: d.dark_on_sleep, dark_on_lock: d.dark_on_lock }
     };
     let actions = shared.power_state.lock_ok().on(ev, opts);
@@ -183,7 +194,11 @@ pub fn handle(shared: &Shared, ev: PowerEvent) {
                 let ms = t0.elapsed().as_millis();
                 let msg = match (connected, ok) {
                     (false, _) => format!("{}: GoXLR nicht verbunden, nichts abzudunkeln", ev.label()),
-                    (true, true) => format!("{}: GoXLR abgedunkelt in {ms} ms, Ersatzsignal gestoppt", ev.label()),
+                    (true, true) => format!(
+                        "{}: GoXLR abgedunkelt in {ms} ms{}, Ersatzsignal gestoppt",
+                        ev.label(),
+                        if shared.power.faders_down() { ", Fader auf 0" } else { "" }
+                    ),
                     (true, false) => format!("{}: GoXLR hat das Abdunkeln nicht innerhalb von {ms} ms bestätigt", ev.label()),
                 };
                 shared.add_log(if connected && !ok { LogLevel::Warn } else { LogLevel::Info }, msg);

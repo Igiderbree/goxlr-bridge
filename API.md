@@ -283,6 +283,7 @@ Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt s
 ## GoXLR dunkel bei Standby/Shutdown (`display.dark_on_sleep`, `display.dark_on_lock`)
 - `display.dark_on_sleep` (Standard `true`): vor Standby, Ruhezustand, Herunterfahren, Neustart und Abmelden gehen alle LEDs aus (Farbtabelle schwarz, Tasten gedimmt), die Scribbles werden leer, das Ersatzsignal stoppt.
 - `display.dark_on_lock` (Standard `false`): auch bei Bildschirmsperre und Bildschirm aus.
+- `display.dark_faders_down` (Standard `true`): beim Abdunkeln fahren die vier Motorfader auf 0, beim Aufwachen auf die vorherige (bzw. inzwischen aus Wave Link gemeldete) Position zurück. Wave Link wird dabei nicht verändert.
 - Beim Aufwachen: Konfiguration neu schreiben (`device.reapply`), Wave Link neu verbinden, Anzeige vollständig neu schreiben; nach Entsperren/Bildschirm an nur die Anzeige.
 - `POST /api/power/simulate` `{"event":"suspend|resume|end_session|lock|unlock|display_off|display_on"}` (nur lokal): führt genau das aus, was die Bridge bei diesem Windows-Ereignis tut, ohne den PC schlafen zu legen. `end_session` dunkelt nur ab (beendet nichts). Antwort `{"ok":true,"dark":bool}`.
 - Log: „<Anlass>: GoXLR abgedunkelt in N ms, Ersatzsignal gestoppt“, „<Anlass>: Anzeige wird wiederhergestellt“, „Nach dem Standby: …“, beim Herunterfahren „Windows beendet die Sitzung: Aufräumen fertig nach N ms“.
