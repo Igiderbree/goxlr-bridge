@@ -259,6 +259,8 @@ pub enum AudioCmd {
     Meters(Vec<MeterKey>),
     SetLevel { target: Target, level: f32 },
     SetMuted { target: Target, muted: bool },
+    /// Drop the connection and connect again (after standby).
+    Reconnect,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -1534,6 +1536,16 @@ impl Engine {
             self.ls_sent = Some(amps);
             fx.push(Effect::LevelSim(Some(amps)));
         }
+    }
+
+    /// After the GoXLR was dark: everything is written again on the next refresh.
+    pub fn redisplay(&mut self, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        self.last_view = None;
+        self.refresh_display(&mut fx);
+        fx.push(Effect::Publish);
+        fx
     }
 
     /// Feasibility test only: moves the fader of `slot`; Wave Link is not told.

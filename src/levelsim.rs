@@ -417,7 +417,8 @@ pub fn run_live(shared: Arc<Shared>, rx: std::sync::mpsc::Receiver<Option<[f32; 
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
         }
-        let Some(amps) = want else {
+        // GoXLR dark (standby, shutdown, lock): no replacement signal either
+        let Some(amps) = want.filter(|_| !shared.power.is_dark()) else {
             if helper.take().is_some() {
                 shared.add_log(crate::engine::LogLevel::Info, "Pegelanzeige über Ersatzsignal: aus".into());
             }

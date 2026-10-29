@@ -12,6 +12,10 @@ use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteOb
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Shell::{ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
+use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
+use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
+use crate::power::{self, PowerEvent};
 
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_OPEN: usize = 1;
@@ -159,6 +163,60 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             refresh(hwnd, false);
             0
         }
+        // ---- power and session events (power.rs): darkening goes first and returns quickly
+        WM_POWERBROADCAST => {
+            let ev = match wparam as u32 {
+                PBT_APMSUSPEND => Some(PowerEvent::Suspend),
+                // sent on every resume (PBT_APMRESUMESUSPEND only after a user action as well)
+                PBT_APMRESUMEAUTOMATIC => Some(PowerEvent::Resume),
+                PBT_POWERSETTINGCHANGE if lparam != 0 => {
+                    let s = &*(lparam as *const POWERBROADCAST_SETTING);
+                    let (g, want) = (&s.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE);
+                    let same = (g.data1, g.data2, g.data3, g.data4) == (want.data1, want.data2, want.data3, want.data4);
+                    match (same, s.DataLength >= 1, s.Data[0]) {
+                        (true, true, 0) => Some(PowerEvent::DisplayOff),
+                        (true, true, 1) => Some(PowerEvent::DisplayOn),
+                        _ => None, // 2 = dimmed: not off
+                    }
+                }
+                _ => None,
+            };
+            if let (Some(ev), Some(c)) = (ev, CTX.get()) {
+                power::handle(&c.shared, ev);
+            }
+            1
+        }
+        WM_QUERYENDSESSION => {
+            // shutdown, restart or sign-out: dark now, while there is still time; never blocks it
+            if let Some(c) = CTX.get() {
+                power::handle(&c.shared, PowerEvent::EndSession);
+            }
+            1
+        }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                if let Some(c) = CTX.get() {
+                    power::handle(&c.shared, PowerEvent::EndSession); // no-op when already dark
+                    // then, if there is time left, the core undoes what the monitoring mode owns
+                    let t0 = std::time::Instant::now();
+                    let (ack, done) = std::sync::mpsc::channel();
+                    let ok = c.shared.tx.send(crate::adapters::Msg::Shutdown(ack)).is_ok() && done.recv_timeout(std::time::Duration::from_millis(1500)).is_ok();
+                    c.shared.add_log(crate::engine::LogLevel::Info, format!("Windows beendet die Sitzung: Aufräumen {} nach {} ms", if ok { "fertig" } else { "abgebrochen" }, t0.elapsed().as_millis()));
+                }
+            }
+            0
+        }
+        WM_WTSSESSION_CHANGE => {
+            let ev = match wparam as u32 {
+                WTS_SESSION_LOCK => Some(PowerEvent::Lock),
+                WTS_SESSION_UNLOCK => Some(PowerEvent::Unlock),
+                _ => None,
+            };
+            if let (Some(ev), Some(c)) = (ev, CTX.get()) {
+                power::handle(&c.shared, ev);
+            }
+            0
+        }
         WM_COMMAND => {
             match wparam & 0xFFFF {
                 ID_OPEN => {
@@ -222,6 +280,14 @@ pub fn run(shared: Arc<Shared>, port: u16) -> Result<()> {
         }
         refresh(hwnd, true);
         SetTimer(hwnd, TIMER, 1000, None);
+        // lock/unlock and display on/off reach this (hidden, top-level) window; standby and
+        // end-of-session messages reach every top-level window anyway
+        if WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION) == 0 {
+            if let Some(c) = CTX.get() {
+                c.shared.add_log(crate::engine::LogLevel::Warn, "Bildschirmsperre wird nicht gemeldet (WTSRegisterSessionNotification fehlgeschlagen)".into());
+            }
+        }
+        RegisterPowerSettingNotification(hwnd as _, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

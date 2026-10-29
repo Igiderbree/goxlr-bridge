@@ -22,6 +22,7 @@ mod logfile;
 mod model;
 mod monitoring;
 mod netsec;
+mod power;
 mod protocol;
 mod setup;
 mod tray;

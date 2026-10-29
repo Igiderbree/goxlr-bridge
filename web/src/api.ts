@@ -103,7 +103,7 @@ export interface Config {
     /** GoXLR-Effekte beim Start und nach Reset neutral/aus schreiben. */
     neutral_effects: boolean;
   };
-  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean };
+  display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean; dark_on_sleep?: boolean; dark_on_lock?: boolean };
   led_templates: LedTemplate[];
   monitoring: {
     /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */
@@ -340,6 +340,7 @@ export const api = {
   streamdeck: () => request<StreamDeckInfo>('GET', '/api/streamdeck'),
   system: () => request<SystemInfo>('GET', '/api/system'),
   belegung: () => request<Belegung>('GET', '/api/belegung'),
+  powerSimulate: (event: string) => request<{ ok: boolean; dark: boolean }>('POST', '/api/power/simulate', { event }),
   ledTest: (slot: number, led: FaderLed, sweep: boolean) => request<{ ok: boolean }>('POST', '/api/led/test', { slot, led, sweep }),
   ledTestStop: () => request<{ ok: boolean }>('DELETE', '/api/led/test'),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),

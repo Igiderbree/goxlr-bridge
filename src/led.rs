@@ -84,6 +84,21 @@ pub fn build(slots: &[SlotView], leds: &[LedView], brightness: u8) -> Result<[u8
 }
 
 /// State array in button-bit order (index = bit), from per-name states.
+/// Everything off: all colours black (buttons, faders, scribble backlights, logo).
+pub fn dark_map() -> [u8; COLOUR_MAP_LEN] {
+    [0u8; COLOUR_MAP_LEN]
+}
+
+/// All buttons in their dimmed state (with a black colour map: off).
+pub fn dark_states() -> [u8; 24] {
+    [STATE_DIMMED1; 24]
+}
+
+/// An empty scribble display.
+pub fn dark_scribble() -> [u8; SCRIBBLE_LEN] {
+    render_scribble("", "", "", false)
+}
+
 pub fn states_in_bit_order(leds: &[LedView]) -> [u8; 24] {
     let mut out = [STATE_DIMMED1; 24];
     for (bit, name) in crate::protocol::BUTTON_NAMES.iter().enumerate() {
@@ -264,6 +279,14 @@ mod tests {
         let at = |e: usize| &m[e * 4..e * 4 + 4];
         assert_eq!(at(FADE_METER_STARTS[0]), &[0, 0, 255, 0], "entry +0 = top of the bar = red (BGR0)");
         assert_eq!(at(FADE_METER_STARTS[0] + 1), &[0, 255, 0, 0], "entry +1 = bottom = green");
+    }
+
+    #[test]
+    fn dark_means_black_colours_dimmed_buttons_and_an_empty_scribble() {
+        assert!(dark_map().iter().all(|b| *b == 0));
+        assert!(dark_states().iter().all(|s| *s == STATE_DIMMED1));
+        assert_eq!(dark_scribble().to_vec(), render_scribble("", "", "", false).to_vec());
+        assert!(dark_scribble().iter().all(|b| *b == dark_scribble()[0]), "no text drawn");
     }
 
     #[test]

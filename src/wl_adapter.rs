@@ -124,6 +124,7 @@ pub fn parse_meters(p: &Value) -> Vec<(MeterKey, f32)> {
 fn apply(c: &mut Client, cmd: &AudioCmd, subscribed: &mut Vec<MeterKey>) -> Result<()> {
     let (method, params) = match cmd {
         AudioCmd::Meters(want) => return sync_meters(c, subscribed, want),
+        AudioCmd::Reconnect => anyhow::bail!("Neuverbindung nach dem Standby"),
         AudioCmd::SetLevel { target, level } => match target {
             Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "level": level }] })),
             Target::Channel { channel } => ("setChannel", json!({ "id": channel, "level": level })),

@@ -95,6 +95,20 @@ Vorher: Bridge mit der neuen Version läuft (siehe Chat), Wave Link offen.
 7. Encoder (z. B. Reverb) auf ein Ziel mit „Relativ ändern“ ±5 % legen: jede Rastung ändert den Wave-Link-Pegel; liegt ein Fader auf demselben Ziel, fährt er mit.
 Zurücksetzen: die Tastenbelegung wieder auf den vorherigen Stand („Auf gespeicherten Stand“ vor dem Speichern bzw. alte Belegung auswählen).
 
+### GoXLR dunkel bei Standby/Shutdown (Teil 2)
+Ohne echten Standby (ich löse nie Standby aus; diese Schritte kann ich selbst prüfen, siehe Chat):
+1. `http://127.0.0.1:47800/#/licht` → „GoXLR dunkel, wenn der PC schläft“ → **Testen: 5 Sekunden dunkel**. Alle LEDs und Scribbles aus, nach 5 s alles wieder da.
+Mit echtem Standby (machst du selbst):
+2. Start → Ein/Aus → **Energie sparen**. Kurz bevor der Bildschirm ausgeht, sollte der GoXLR dunkel werden.
+3. PC wecken, anmelden. Nach wenigen Sekunden: LEDs, Scribbles, Fader-Positionen wieder da, Ton im Kopfhörer, Pegelanzeige läuft.
+4. Log prüfen (`logs\goxlr-bridge.log` oder Seite System):
+   - `Standby/Ruhezustand: GoXLR abgedunkelt in … ms, Ersatzsignal gestoppt` (Zeit unter etwa 500 ms ist gut, über 1500 ms steht dort „nicht bestätigt“).
+   - nach dem Aufwachen: `Watchdog: Prozess stand … s still (Standby oder Ruhezustand), Zeiten neu gesetzt` (kein „Kern hängt“, kein Neustart durch den Watchdog),
+   - `Aufwachen: Anzeige wird wiederhergestellt` und `Nach dem Standby: GoXLR-Konfiguration wird neu geschrieben, Wave Link neu verbunden`,
+   - danach `GoXLR verbunden …` bzw. `GoXLR-Konfiguration neu geschrieben` und `Wave Link verbunden …`.
+5. Herunterfahren: beim nächsten Herunterfahren auf den GoXLR schauen (wird dunkel, bevor der PC aus ist). Nach dem nächsten Start im Log nach `Herunterfahren/Neustart/Abmelden: GoXLR abgedunkelt in … ms` und `Windows beendet die Sitzung: Aufräumen … nach … ms` suchen.
+6. Optional: Schalter „Auch bei Bildschirmsperre“ an, speichern, **Win+L** → GoXLR dunkel; entsperren → wieder da.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

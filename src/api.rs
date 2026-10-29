@@ -230,6 +230,18 @@ async fn target_state(State(st): State<Arc<Shared>>, Json(body): Json<Value>) ->
     Ok(Json(json!({ "states": target_states(&st, &list) })))
 }
 
+/// Development and test: feeds a Windows power event into the same path as the tray window
+/// (local only). Nothing is put to sleep, it only does what the bridge does on such an event.
+async fn power_simulate(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let ev = body["event"].as_str().and_then(crate::power::PowerEvent::parse).ok_or_else(|| {
+        invalid(vec!["event: suspend, resume, end_session, lock, unlock, display_off oder display_on".into()])
+    })?;
+    st.add_log(LogLevel::Info, format!("Energie-Ereignis simuliert: {}", ev.label()));
+    let st2 = st.clone();
+    tokio::task::spawn_blocking(move || crate::power::handle(&st2, ev)).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(json!({ "ok": true, "dark": st.power.is_dark() })))
+}
+
 async fn actions() -> Json<Value> {
     Json(registry())
 }
@@ -475,6 +487,7 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/config/export", get(export_config))
         .route("/api/actions", get(actions).post(post_action))
         .route("/api/target/state", post(target_state))
+        .route("/api/power/simulate", post(power_simulate))
         .route("/api/backups", get(backups))
         .route("/api/backups/:name/restore", post(restore_backup))
         .route("/api/device/apply", post(device_apply))

@@ -80,11 +80,55 @@ pub struct GoxlrAdapter {
     shown: Shown,
     job: VecDeque<Step>,
     resets: VecDeque<Instant>,
+    /// Standby/shutdown: dark requests come straight from the power handler (power.rs).
+    power: Arc<crate::power::PowerGate>,
+    power_handled: u64,
+    dark: bool,
+    /// The newest wanted display, kept while dark and written again on wake-up.
+    last_display: Option<(Vec<SlotView>, Vec<LedView>, u8, String)>,
 }
 
 impl GoxlrAdapter {
-    pub fn new(device: DeviceConfig, pipe: Arc<ipc::Shared>) -> Self {
-        GoxlrAdapter { probe: None, device, pipe, shown: Shown::default(), job: VecDeque::new(), resets: VecDeque::new() }
+    pub fn new(device: DeviceConfig, pipe: Arc<ipc::Shared>, power: Arc<crate::power::PowerGate>) -> Self {
+        GoxlrAdapter {
+            probe: None,
+            device,
+            pipe,
+            shown: Shown::default(),
+            job: VecDeque::new(),
+            resets: VecDeque::new(),
+            power,
+            power_handled: 0,
+            dark: false,
+            last_display: None,
+        }
+    }
+
+    /// A dark/light request of the power handler, before anything else in the loop.
+    fn power_step(&mut self, x: &mut Goxlr, bus: &Bus, new_format: bool) -> Result<()> {
+        let Some((dark, generation)) = self.power.pending(self.power_handled) else { return Ok(()) };
+        self.power_handled = generation;
+        if dark {
+            bus.beats.beat(Thread::Goxlr, "Abdunkeln");
+            self.job.clear();
+            self.probe = None;
+            if new_format {
+                self.run_step(x, Step::Colours(led::dark_map().to_vec()))?;
+            }
+            self.run_step(x, Step::States(led::dark_states()))?;
+            for i in 0..4 {
+                self.run_step(x, Step::Scribble(i, led::dark_scribble().to_vec(), (String::new(), String::new(), String::new(), false)))?;
+            }
+            self.dark = true;
+        } else {
+            self.dark = false;
+            self.forget_display();
+            if let Some((slots, leds, brightness, mode)) = self.last_display.clone() {
+                self.plan_display(&slots, &leds, brightness, &mode, new_format)?;
+            }
+        }
+        self.power.ack(generation);
+        Ok(())
     }
 
     fn apply_device(&self, x: &mut Goxlr) -> Result<()> {
@@ -232,6 +276,8 @@ impl ControllerDevice for GoxlrAdapter {
         }
         self.forget_display();
         self.resets.clear();
+        self.power_handled = 0;
+        self.dark = false;
 
         let api = tusb::Api::load()?;
         let index = find_goxlr(&api)?;
@@ -271,6 +317,7 @@ impl ControllerDevice for GoxlrAdapter {
             if bus.stopped() {
                 return Ok(());
             }
+            self.power_step(&mut x, bus, new_format)?;
             bus.beats.beat(Thread::Goxlr, "Befehle");
             if std::env::var("GXB_TEST_STALL").is_ok() {
                 bus.beats.beat(Thread::Goxlr, "Testhaenger");
@@ -309,11 +356,16 @@ impl ControllerDevice for GoxlrAdapter {
                 }
             }
             if let Some((slots, leds, brightness, mode)) = display.take() {
-                if let Err(e) = self.plan_display(&slots, &leds, brightness, &mode, new_format) {
+                self.last_display = Some((slots.clone(), leds.clone(), brightness, mode.clone()));
+                if self.dark {
+                    // kept for the wake-up; nothing is lit while dark
+                } else if let Err(e) = self.plan_display(&slots, &leds, brightness, &mode, new_format) {
                     bus.log(LogLevel::Warn, format!("GoXLR Anzeige: {e:#}"));
                 }
             }
-            if self.probe.is_some() {
+            if self.dark {
+                // dark: no display steps
+            } else if self.probe.is_some() {
                 if let Err(e) = self.run_probe(&mut x, bus) {
                     bus.log(LogLevel::Warn, format!("LED-Probe: {e:#}"));
                     self.probe = None;

@@ -1,10 +1,11 @@
-import type { ScribbleMode } from '../api';
+import { useState } from 'preact/hooks';
+import { api, errorLines, type ScribbleMode } from '../api';
 import { LedEditor } from '../components/LedEditor';
 import { LedGroupSection } from '../components/LedGroupSection';
 import { ColorField, Field, Loading, PageHeader } from '../components/ui';
 import { FaderLedBar } from '../components/FaderLedBar';
 import { BUILTIN_TEMPLATES, applyTemplate, defaultLed, previewValue, styleIsMeter } from '../ledlogic';
-import { edit, useStore, working } from '../store';
+import { edit, notify, useStore, working } from '../store';
 
 const SCRIBBLE: { id: ScribbleMode; label: string; hint: string }[] = [
   { id: 'name', label: 'Name', hint: 'Slot-Name' },
@@ -23,6 +24,7 @@ export function DisplayView() {
     <>
       <PageHeader title="Licht & Anzeige" />
       <LevelSimPanel />
+      <DarkPanel />
       <div class="grid grid-2">
         <section class="panel">
           <h2>Helligkeit</h2>
@@ -142,3 +144,43 @@ function LevelSimPanel() {
     </section>
   );
 }
+
+/** GoXLR dunkel bei Standby/Herunterfahren (und optional Sperre/Bildschirm aus), mit Test. */
+function DarkPanel() {
+  const s = useStore();
+  const cfg = working(s);
+  const [busy, setBusy] = useState(false);
+  if (!cfg) return null;
+  const sleep = cfg.display.dark_on_sleep ?? true;
+  const lock = cfg.display.dark_on_lock ?? false;
+  const local = s.session?.local !== false;
+  async function test() {
+    setBusy(true);
+    try {
+      await api.powerSimulate('suspend');
+      notify('GoXLR für 5 Sekunden dunkel (Test, kein echter Standby)');
+      await new Promise((r) => setTimeout(r, 5000));
+      await api.powerSimulate('resume');
+      notify('Anzeige wiederhergestellt');
+    } catch (e) {
+      notify(errorLines(e)[0] ?? 'Fehler');
+    }
+    setBusy(false);
+  }
+  return (
+    <section class="panel">
+      <h2>GoXLR dunkel, wenn der PC schläft</h2>
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={sleep} onChange={(e) => edit((c) => { c.display.dark_on_sleep = (e.target as HTMLInputElement).checked; })} />
+        <span>Bei Standby, Ruhezustand, Herunterfahren, Neustart und Abmelden abdunkeln</span>
+      </label>
+      <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+        <input type="checkbox" checked={lock} onChange={(e) => edit((c) => { c.display.dark_on_lock = (e.target as HTMLInputElement).checked; })} />
+        <span>Auch bei Bildschirmsperre und wenn der Bildschirm ausgeht</span>
+      </label>
+      <p class="hint">Vorher gehen alle Tasten-LEDs, Fader-Leisten und Scribbles aus und das Ersatzsignal der Pegelanzeige stoppt. Beim Aufwachen bzw. Entsperren prüft die Bridge den GoXLR, schreibt Konfiguration und Anzeige neu und verbindet Wave Link neu. Im Log steht jeweils, wie lange das Abdunkeln gedauert hat.</p>
+      {local && <button type="button" disabled={busy} onClick={() => void test()}>Testen: 5 Sekunden dunkel</button>}
+    </section>
+  );
+}
+

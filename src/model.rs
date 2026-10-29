@@ -714,11 +714,15 @@ pub struct Display {
     /// "Pegelanzeige über Ersatzsignal": a quiet tone on Game/Chat/Music/Sample (routed nowhere)
     /// follows the Wave Link level of each slot so that the meter-style LED bars jump with it.
     pub level_sim: bool,
+    /// LEDs and scribbles off before standby, hibernation, shutdown, restart and sign-out.
+    pub dark_on_sleep: bool,
+    /// Also dark while the screen is locked or the display is off.
+    pub dark_on_lock: bool,
 }
 
 impl Default for Display {
     fn default() -> Self {
-        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false, level_sim: false }
+        Display { brightness: 100, scribble: "name".into(), fader_led: FaderLed::default(), fader_led_swap: false, level_sim: false, dark_on_sleep: true, dark_on_lock: false }
     }
 }
 

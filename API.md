@@ -278,3 +278,11 @@ Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt s
 - Die Zelle Mikrofon × Monitor-Mix gehört im Modus `direct` der Bridge (sie hält sie stumm). Ein Stumm für diese Zelle wird zum Nutzer-Stumm des Direkt-Signals (`monitoring.user_mute`), die Wave-Link-Zelle bleibt unverändert.
 - Zustand: `POST /api/target/state` `{"targets":[TargetSel, …]}` (höchstens 64) → `{"states":[{"state":"muted|unmuted|mixed","level":0..1}|{"error":"…"}]}`; per WebSocket `{"type":"target_state","id":…,"targets":[…]}` → `{"type":"target_state","id":…,"states":[…]}`. Im Netz für „Nur Ansicht“ erlaubt (lesend).
 - Tasten-LED: stumm = rot, teilweise stumm = orange, sonst aus (gedimmt); `set`/`toggle2`: an, wenn der Wert (bzw. B) erreicht ist.
+
+
+## GoXLR dunkel bei Standby/Shutdown (`display.dark_on_sleep`, `display.dark_on_lock`)
+- `display.dark_on_sleep` (Standard `true`): vor Standby, Ruhezustand, Herunterfahren, Neustart und Abmelden gehen alle LEDs aus (Farbtabelle schwarz, Tasten gedimmt), die Scribbles werden leer, das Ersatzsignal stoppt.
+- `display.dark_on_lock` (Standard `false`): auch bei Bildschirmsperre und Bildschirm aus.
+- Beim Aufwachen: Konfiguration neu schreiben (`device.reapply`), Wave Link neu verbinden, Anzeige vollständig neu schreiben; nach Entsperren/Bildschirm an nur die Anzeige.
+- `POST /api/power/simulate` `{"event":"suspend|resume|end_session|lock|unlock|display_off|display_on"}` (nur lokal): führt genau das aus, was die Bridge bei diesem Windows-Ereignis tut, ohne den PC schlafen zu legen. `end_session` dunkelt nur ab (beendet nichts). Antwort `{"ok":true,"dark":bool}`.
+- Log: „<Anlass>: GoXLR abgedunkelt in N ms, Ersatzsignal gestoppt“, „<Anlass>: Anzeige wird wiederhergestellt“, „Nach dem Standby: …“, beim Herunterfahren „Windows beendet die Sitzung: Aufräumen fertig nach N ms“.

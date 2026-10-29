@@ -38,6 +38,10 @@ pub enum Msg {
     LedProbe { fader: usize },
     /// The level simulation runner changed its status: publish a new snapshot.
     Republish,
+    /// After the GoXLR was dark (standby, lock): write the whole display again.
+    Redisplay,
+    /// After standby: drop the Wave Link connection and connect again.
+    WavelinkReconnect,
     /// Clean exit: the core undoes what the monitoring mode owns, then acknowledges.
     Shutdown(Sender<()>),
 }

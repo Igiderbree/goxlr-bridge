@@ -69,6 +69,9 @@ pub struct Shared {
     pub device_applies: AtomicU64,
     pub levelsim: Mutex<crate::levelsim::LevelSimStatus>,
     pub levelsim_live: Mutex<crate::levelsim::LiveStatus>,
+    /// Standby/shutdown darkness: request line to the GoXLR thread, and the event state.
+    pub power: Arc<crate::power::PowerGate>,
+    pub power_state: Mutex<crate::power::PowerState>,
     pub lan: Mutex<crate::lan::LanStatus>,
     pub sessions: Mutex<crate::netsec::SessionStore>,
     pub login_guard: Mutex<crate::netsec::LoginGuard>,
@@ -211,6 +214,7 @@ impl Core {
             Msg::Log(..) => "Log",
             Msg::LedTest { .. } | Msg::LedTestStop | Msg::LedProbe { .. } => "LED-Test",
             Msg::LevelSim { .. } | Msg::TestFader { .. } | Msg::Republish => "Pegelsimulation",
+            Msg::Redisplay | Msg::WavelinkReconnect => "Energie",
             Msg::Shutdown(_) => "Beenden",
         };
         self.shared.beats.beat(Thread::Core, stage);
@@ -274,6 +278,13 @@ impl Core {
                 self.dispatch(fx, now);
             }
             Msg::Republish => self.dirty = true,
+            Msg::Redisplay => {
+                let fx = self.engine.redisplay(now);
+                self.dispatch(fx, now);
+            }
+            Msg::WavelinkReconnect => {
+                let _ = self.audio_tx.send(AudioCmd::Reconnect);
+            }
             Msg::LedTestStop => {
                 let fx = self.engine.led_test_stop(now);
                 self.dispatch(fx, now);
@@ -358,6 +369,8 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         device_applies: AtomicU64::new(0),
         levelsim: Mutex::new(Default::default()),
         levelsim_live: Mutex::new(Default::default()),
+        power: Default::default(),
+        power_state: Mutex::new(Default::default()),
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),
@@ -397,7 +410,8 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
 
     let b = bus.clone();
     let device = cfg.device.clone();
-    std::thread::Builder::new().name("goxlr".into()).spawn(move || supervise_controller(Box::new(GoxlrAdapter::new(device, pipe)), b, ctl_rx))?;
+    let power = shared.power.clone();
+    std::thread::Builder::new().name("goxlr".into()).spawn(move || supervise_controller(Box::new(GoxlrAdapter::new(device, pipe, power)), b, ctl_rx))?;
     let b = bus.clone();
     let wl_port = cfg.wavelink.port;
     std::thread::Builder::new().name("wavelink".into()).spawn(move || supervise_audio(Box::new(WaveLinkAdapter::new(wl_port)), b, aud_rx))?;
@@ -445,6 +459,8 @@ pub fn serve_only(explicit_cfg: Option<PathBuf>) -> Result<()> {
         device_applies: AtomicU64::new(0),
         levelsim: Mutex::new(Default::default()),
         levelsim_live: Mutex::new(Default::default()),
+        power: Default::default(),
+        power_state: Mutex::new(Default::default()),
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),
