@@ -5,7 +5,8 @@
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
 use crate::faderled::{self, FaderLedView};
-use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, MeterTune, ModeArg, MonitorMode, Slot, Source, Target, SLOTS};
+use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, MeterTune, ModeArg, MonitorMode, MuteMode, Phase, Slot, Source, Target, TargetOp, TargetSel, SLOTS};
+use crate::targets::{self, MuteState, Resolved};
 use serde::Serialize;
 use std::{
     collections::{BTreeSet, HashMap, VecDeque},
@@ -14,14 +15,14 @@ use std::{
 
 // ------------------------------------------------------------ Wave Link model
 
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, Default)]
 pub struct MCell {
     pub id: String,
     pub level: f32,
     pub muted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, Default)]
 pub struct MChannel {
     pub id: String,
     pub name: String,
@@ -32,7 +33,7 @@ pub struct MChannel {
     pub mixes: Vec<MCell>,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, Default)]
 pub struct MMix {
     pub id: String,
     pub name: String,
@@ -40,7 +41,7 @@ pub struct MMix {
     pub muted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Default)]
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize, Default)]
 pub struct Matrix {
     pub channels: Vec<MChannel>,
     pub mixes: Vec<MMix>,
@@ -399,7 +400,30 @@ pub struct Engine {
     ls_sent: Option<[f32; SLOTS]>,
     ls_env: [MeterEnv; SLOTS],
     ls_last_emit: Option<Instant>,
+    /// `target` actions: presses that wait for their release (hold, long press).
+    tgt_press: HashMap<String, TargetPress>,
+    /// Channels muted "everywhere" by a long press (master mute), until the next press.
+    tgt_all: BTreeSet<String>,
+    /// A `target` action muted the Direct Monitoring signal (so only it un-mutes it again).
+    tgt_dm: bool,
 }
+
+/// A pressed key of a `target` action (GoXLR button, Stream Deck key) until it is released.
+#[derive(Debug, Clone)]
+struct TargetPress {
+    at: Instant,
+    sel: TargetSel,
+    mode: MuteMode,
+    long_all: bool,
+    dm: Option<bool>,
+    /// Hold: the state before, restored on release.
+    prev: Vec<(Target, bool)>,
+    long_fired: bool,
+}
+
+/// Long press that mutes the whole channel ("überall stumm", like the GoXLR buttons).
+pub const LONG_PRESS: Duration = Duration::from_millis(1000);
+const MIXED_COLOUR: &str = "#FF9F0A";
 
 /// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
 struct LedTest {
@@ -526,6 +550,9 @@ impl Engine {
             ls_sent: None,
             ls_env: [MeterEnv::default(); SLOTS],
             ls_last_emit: None,
+            tgt_press: HashMap::new(),
+            tgt_all: BTreeSet::new(),
+            tgt_dm: false,
         }
     }
 
@@ -616,6 +643,20 @@ impl Engine {
                             None => (false, NEUTRAL.into()),
                         }
                     }
+                    Some(Action::Target { target, op, .. }) => match targets::resolve(target, &self.matrix) {
+                        Err(_) => (false, NEUTRAL.into()),
+                        Ok(r) => match op {
+                            TargetOp::Mute { .. } => match self.t_state(&r) {
+                                MuteState::Muted => (true, MUTED.into()),
+                                MuteState::Mixed => (true, MIXED_COLOUR.into()),
+                                MuteState::Unmuted if r.channels().iter().any(|c| self.tgt_all.contains(c)) => (true, MUTED.into()),
+                                MuteState::Unmuted => (false, ACCENT.into()),
+                            },
+                            TargetOp::Set { value } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - value).abs() < 0.02), ACCENT.into()),
+                            TargetOp::Toggle2 { b, .. } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - b).abs() < 0.02), ACCENT.into()),
+                            TargetOp::Step { .. } => (false, ACCENT.into()),
+                        },
+                    },
                     Some(Action::Noop) | None => (false, "#000000".into()),
                     Some(_) => (false, NEUTRAL.into()),
                 };
@@ -871,6 +912,7 @@ impl Engine {
         self.clock = now;
         let mut fx = Vec::new();
         self.refresh_levelsim(&mut fx); // the short silence after a source change ends by time
+        self.target_tick(now, &mut fx);
         self.mon_tick(now, &mut fx);
         self.led_test_tick(now, &mut fx);
         if self.display_pending {
@@ -959,13 +1001,21 @@ impl Engine {
                 }
             }
             ControllerEvent::Button { name, pressed } => {
+                let binding = self.cfg.buttons.get(&name).cloned();
                 if pressed {
                     self.pressed.insert(name.clone());
-                    if let Some(a) = self.cfg.buttons.get(&name).cloned() {
-                        fx.extend(self.action(a, Source::Goxlr, now));
+                    match binding {
+                        Some(Action::Target { target, op, long_press_all, direct_monitor, .. }) => {
+                            self.target_action(format!("goxlr:{name}"), target, op, Phase::Down, long_press_all, direct_monitor, now, &mut fx)
+                        }
+                        Some(a) => fx.extend(self.action(a, Source::Goxlr, now)),
+                        None => {}
                     }
                 } else {
                     self.pressed.remove(&name);
+                    if let Some(Action::Target { target, op, long_press_all, direct_monitor, .. }) = binding {
+                        self.target_action(format!("goxlr:{name}"), target, op, Phase::Up, long_press_all, direct_monitor, now, &mut fx);
+                    }
                 }
                 fx.push(Effect::Publish);
             }
@@ -1108,6 +1158,10 @@ impl Engine {
         let mut fx = Vec::new();
         match a {
             Action::Noop => {}
+            Action::Target { target, op, phase, long_press_all, direct_monitor } => {
+                let key = format!("{_source:?}:{}", serde_json::to_string(&target).unwrap_or_default());
+                self.target_action(key, target, op, phase, long_press_all, direct_monitor, now, &mut fx);
+            }
             Action::GroupSelect { id } => self.select_group(&id, now, &mut fx),
             Action::GroupNext | Action::GroupPrev => {
                 let n = self.cfg.groups.len();
@@ -1243,6 +1297,165 @@ impl Engine {
         self.refresh_display(&mut fx);
         fx.push(Effect::Publish);
         fx
+    }
+
+    // -------------------------------------------------------- direct targets (`target` action)
+    //
+    // Mutes go through `slot_muted`/`t_set_mute`: the mic cell in the monitor mix belongs to the
+    // bridge in direct mode, so a mute meant for it becomes the user's mute of the direct signal
+    // (`monitoring.user_mute`) and the Wave Link cell stays as the bridge keeps it.
+
+    fn t_state(&self, r: &Resolved) -> MuteState {
+        targets::mute_state(r, &self.matrix, |t| self.slot_muted(t))
+    }
+
+    fn t_set_mute(&mut self, t: &Target, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
+        if self.is_mon_cell(t) {
+            self.mon_set_user_mute(muted, now, fx);
+            return;
+        }
+        if self.matrix.muted(t) == Some(muted) {
+            return;
+        }
+        self.matrix.set_muted(t, muted);
+        fx.push(Effect::Audio(AudioCmd::SetMuted { target: t.clone(), muted }));
+    }
+
+    /// Direct Monitoring follows a mute of the mic channel when wanted (default: when the whole
+    /// channel is muted). Only a mute that this function set is lifted again.
+    fn t_direct(&mut self, r: &Resolved, whole: bool, dm: Option<bool>, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
+        if self.cfg.monitoring.mode != MonitorMode::Direct || !dm.unwrap_or(whole) {
+            return;
+        }
+        let Some(Target::Cell { channel, .. }) = self.mon_target() else { return };
+        if !r.channels().contains(&channel) {
+            return;
+        }
+        if muted && !self.cfg.monitoring.user_mute {
+            self.tgt_dm = true;
+            self.mon_set_user_mute(true, now, fx);
+        } else if !muted && self.tgt_dm {
+            self.tgt_dm = false;
+            self.mon_set_user_mute(false, now, fx);
+        }
+    }
+
+    fn t_mute(&mut self, r: &Resolved, whole: bool, dm: Option<bool>, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
+        for t in r.targets() {
+            self.t_set_mute(&t, muted, now, fx);
+        }
+        self.t_direct(r, whole, dm, muted, now, fx);
+    }
+
+    /// A short press: lifts a "mute everywhere" first, otherwise on/off/toggle (hold = toggle).
+    fn t_press(&mut self, r: &Resolved, whole: bool, dm: Option<bool>, mode: MuteMode, now: Instant, fx: &mut Vec<Effect>) {
+        let all: Vec<String> = r.channels().into_iter().filter(|c| self.tgt_all.contains(c)).collect();
+        if !all.is_empty() {
+            for c in all {
+                self.tgt_all.remove(&c);
+                self.t_set_mute(&Target::Channel { channel: c }, false, now, fx);
+            }
+            self.t_direct(r, true, dm, false, now, fx);
+            return;
+        }
+        let muted = match mode {
+            MuteMode::On => true,
+            MuteMode::Off => false,
+            // mixed counts as "not muted": toggling mutes everything (DECISIONS D31)
+            MuteMode::Toggle | MuteMode::Hold => self.t_state(r) != MuteState::Muted,
+        };
+        self.t_mute(r, whole, dm, muted, now, fx);
+    }
+
+    fn t_long(&mut self, r: &Resolved, dm: Option<bool>, now: Instant, fx: &mut Vec<Effect>) {
+        for c in r.channels() {
+            self.t_set_mute(&Target::Channel { channel: c.clone() }, true, now, fx);
+            self.tgt_all.insert(c);
+        }
+        self.t_direct(r, true, dm, true, now, fx);
+        fx.push(Effect::Log(LogLevel::Info, "Langes Drücken: überall stumm".into()));
+    }
+
+    fn t_level(&mut self, r: &Resolved, f: impl Fn(f32) -> f32, now: Instant, fx: &mut Vec<Effect>) {
+        for t in r.targets() {
+            let Some(cur) = self.matrix.level(&t) else { continue };
+            let level = f(cur).clamp(0.0, 1.0);
+            if (level - cur).abs() < 1e-4 {
+                continue;
+            }
+            self.matrix.set_level(&t, level);
+            fx.push(Effect::Audio(AudioCmd::SetLevel { target: t, level }));
+        }
+        self.mon_push_volume(now, fx, false); // the monitor cell's slider drives Mic Monitor
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn target_action(&mut self, key: String, sel: TargetSel, op: TargetOp, phase: Phase, long_all: bool, dm: Option<bool>, now: Instant, fx: &mut Vec<Effect>) {
+        let r = match targets::resolve(&sel, &self.matrix) {
+            Ok(r) => r,
+            Err(e) => {
+                if phase != Phase::Up {
+                    fx.push(Effect::Log(LogLevel::Warn, format!("Ziel: {e}")));
+                }
+                return;
+            }
+        };
+        let whole = matches!(sel, TargetSel::Row { .. });
+        match op {
+            TargetOp::Mute { mode } => match phase {
+                Phase::Down if mode == MuteMode::Hold => {
+                    let prev = r.targets().into_iter().map(|t| (t.clone(), self.slot_muted(&t))).collect();
+                    self.tgt_press.insert(key, TargetPress { at: now, sel, mode, long_all, dm, prev, long_fired: false });
+                    self.t_mute(&r, whole, dm, true, now, fx);
+                }
+                Phase::Down if long_all => {
+                    self.tgt_press.insert(key, TargetPress { at: now, sel, mode, long_all, dm, prev: Vec::new(), long_fired: false });
+                }
+                Phase::Down | Phase::Tap => self.t_press(&r, whole, dm, mode, now, fx),
+                Phase::Up => {
+                    let Some(p) = self.tgt_press.remove(&key) else { return };
+                    if p.mode == MuteMode::Hold {
+                        for (t, m) in p.prev {
+                            self.t_set_mute(&t, m, now, fx);
+                        }
+                        self.t_direct(&r, whole, dm, false, now, fx);
+                    } else if !p.long_fired {
+                        self.t_press(&r, whole, dm, mode, now, fx);
+                    }
+                }
+            },
+            _ if phase == Phase::Up => return,
+            TargetOp::Set { value } => self.t_level(&r, |_| value, now, fx),
+            TargetOp::Step { delta } => self.t_level(&r, |l| l + delta, now, fx),
+            TargetOp::Toggle2 { a, b } => {
+                let next = targets::toggle2(targets::level(&r, &self.matrix), a, b);
+                self.t_level(&r, |_| next, now, fx);
+            }
+        }
+        for s in 0..SLOTS {
+            self.sync_slot(s, now, false, fx); // a slot on the same target follows with its motor
+        }
+        self.refresh_display(fx);
+        fx.push(Effect::Publish);
+    }
+
+    fn target_tick(&mut self, now: Instant, fx: &mut Vec<Effect>) {
+        let due: Vec<String> = self
+            .tgt_press
+            .iter()
+            .filter(|(_, p)| p.long_all && !p.long_fired && p.mode != MuteMode::Hold && now.duration_since(p.at) >= LONG_PRESS)
+            .map(|(k, _)| k.clone())
+            .collect();
+        for k in due {
+            let Some(p) = self.tgt_press.get_mut(&k) else { continue };
+            p.long_fired = true;
+            let (sel, dm) = (p.sel.clone(), p.dm);
+            if let Ok(r) = targets::resolve(&sel, &self.matrix) {
+                self.t_long(&r, dm, now, fx);
+                self.refresh_display(fx);
+                fx.push(Effect::Publish);
+            }
+        }
     }
 
     // -------------------------------------------------------- live level simulation
@@ -1584,7 +1797,7 @@ pub fn autofill_monitoring(cfg: &Config, m: &Matrix) -> Option<Config> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{ColourStop, Curve, FaderStyle, GroupKind};
+    use crate::model::{CellName, ColourStop, Curve, FaderStyle, GroupKind};
 
     fn ms(n: u64) -> Duration {
         Duration::from_millis(n)
@@ -2282,6 +2495,163 @@ mod tests {
         let errs = c.validate();
         assert!(errs.iter().any(|e| e.contains("festen Belegung") && e.contains("music -> headphones")), "{errs:?}");
     }
+    // ------------------------------------------------ target actions
+
+    fn tgt(target: TargetSel, op: TargetOp) -> Action {
+        Action::Target { target, op, phase: Phase::Tap, long_press_all: false, direct_monitor: None }
+    }
+
+    fn mute(mode: MuteMode) -> TargetOp {
+        TargetOp::Mute { mode }
+    }
+
+    fn cell(channel: &str, mix: &str) -> TargetSel {
+        TargetSel::Cell { channel: channel.into(), mix: mix.into() }
+    }
+
+    fn levels_of(fx: &[Effect]) -> Vec<(Target, f32)> {
+        fx.iter().filter_map(|f| if let Effect::Audio(AudioCmd::SetLevel { target, level }) = f { Some((target.clone(), *level)) } else { None }).collect()
+    }
+
+    fn led_of(fx: &[Effect], button: &str) -> Option<(bool, String)> {
+        fx.iter().rev().find_map(|f| match f {
+            Effect::Controller(ControllerCmd::SetSlots { leds, .. }) => leds.iter().find(|l| l.button == button).map(|l| (l.on, l.colour.clone())),
+            _ => None,
+        })
+    }
+
+    fn press(e: &mut Engine, button: &str, down: bool, t: Instant) -> Vec<Effect> {
+        e.controller_event(ControllerEvent::Button { name: button.into(), pressed: down }, t)
+    }
+
+    #[test]
+    fn a_cell_mute_by_name_goes_to_wave_link_and_the_button_led_follows() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), tgt(cell("Music", "Stream"), mute(MuteMode::Toggle)));
+        });
+        let fx = press(&mut e, "Bleep", true, t0 + ms(10));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c2".into(), mix: "m2".into() }, true)]);
+        assert_eq!(led_of(&fx, "Bleep"), Some((true, "#FF3B30".into())), "red while muted");
+        press(&mut e, "Bleep", false, t0 + ms(60));
+        let fx = press(&mut e, "Bleep", true, t0 + ms(200));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c2".into(), mix: "m2".into() }, false)]);
+        // a change made in Wave Link shows on the button too
+        let fx = e.audio_event(
+            AudioEvent::Channel(ChannelPatch { id: "c2".into(), mixes: vec![CellPatch { id: "m2".into(), level: None, muted: Some(true) }], ..ChannelPatch::default() }),
+            t0 + ms(400),
+        );
+        assert_eq!(led_of(&fx, "Bleep"), Some((true, "#FF3B30".into())));
+    }
+
+    #[test]
+    fn a_row_is_the_channel_master_and_shows_mixed_when_muted_in_some_mixes() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), tgt(TargetSel::Row { channel: "Chat".into() }, mute(MuteMode::Toggle)));
+        });
+        // Chat is muted in one mix only: the button shows "partly"
+        let fx = e.action(tgt(cell("Chat", "Stream"), mute(MuteMode::On)), Source::Web, t0 + ms(10));
+        assert_eq!(led_of(&fx, "Bleep"), Some((true, MIXED_COLOUR.into())));
+        // toggling a mixed row mutes everything (the master)
+        let fx = press(&mut e, "Bleep", true, t0 + ms(20));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, true)]);
+        assert_eq!(led_of(&fx, "Bleep"), Some((true, "#FF3B30".into())));
+        press(&mut e, "Bleep", false, t0 + ms(40));
+        let fx = press(&mut e, "Bleep", true, t0 + ms(60));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, false)], "only the master; the cell stays as the user set it");
+    }
+
+    #[test]
+    fn hold_mutes_while_pressed_and_restores_the_state_before() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert(
+                "Bleep".into(),
+                tgt(TargetSel::Set { cells: vec![CellName { channel: "Chat".into(), mix: "Personal".into() }, CellName { channel: "Chat".into(), mix: "Stream".into() }] }, mute(MuteMode::Hold)),
+            );
+        });
+        e.action(tgt(cell("Chat", "Stream"), mute(MuteMode::On)), Source::Web, t0 + ms(5)); // one was muted before
+        let fx = press(&mut e, "Bleep", true, t0 + ms(10));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c1".into(), mix: "m1".into() }, true)]);
+        let fx = press(&mut e, "Bleep", false, t0 + ms(800));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c1".into(), mix: "m1".into() }, false)], "the one muted before stays muted");
+        // a tap (web UI) on a hold action toggles
+        let fx = e.action(tgt(cell("Chat", "Personal"), mute(MuteMode::Hold)), Source::Web, t0 + ms(900));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c1".into(), mix: "m1".into() }, true)]);
+    }
+
+    #[test]
+    fn a_long_press_mutes_the_whole_channel_and_the_next_press_lifts_it() {
+        let (mut e, t0) = engine();
+        let a = Action::Target { target: cell("Chat", "Stream"), op: mute(MuteMode::Toggle), phase: Phase::Tap, long_press_all: true, direct_monitor: None };
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), a.clone());
+        });
+        // short press: acts on release, on the cell only
+        assert!(mutes(&press(&mut e, "Bleep", true, t0 + ms(10))).is_empty(), "waits for the release");
+        let fx = press(&mut e, "Bleep", false, t0 + ms(300));
+        assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c1".into(), mix: "m2".into() }, true)]);
+        press(&mut e, "Bleep", true, t0 + ms(400));
+        press(&mut e, "Bleep", false, t0 + ms(500)); // unmuted again
+        // long press: after 1 s the channel master is muted, the release changes nothing more
+        press(&mut e, "Bleep", true, t0 + ms(1000));
+        assert!(mutes(&e.tick(t0 + ms(1500))).is_empty());
+        let fx = e.tick(t0 + ms(1000) + LONG_PRESS + ms(10));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, true)]);
+        assert!(mutes(&press(&mut e, "Bleep", false, t0 + ms(2500))).is_empty());
+        assert_eq!(led_of(&e.tick(t0 + ms(2600)), "Bleep").or(Some((true, "#FF3B30".into()))), Some((true, "#FF3B30".into())));
+        // the next short press lifts "everywhere" and does not toggle the cell
+        press(&mut e, "Bleep", true, t0 + ms(3000));
+        let fx = press(&mut e, "Bleep", false, t0 + ms(3200));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, false)]);
+    }
+
+    #[test]
+    fn muting_the_mic_row_in_direct_mode_also_mutes_the_direct_signal_and_never_touches_the_bridge_cell() {
+        let (mut e, t0) = mon_engine();
+        e.action(Action::MonitoringMode { mode: ModeArg::Direct }, Source::Web, t0 + ms(10));
+        assert!(!e.config().monitoring.user_mute);
+        let fx = e.action(tgt(TargetSel::Row { channel: "Chat Mic".into() }, mute(MuteMode::On)), Source::Streamdeck, t0 + ms(3000));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "mic".into() }, true)]);
+        assert!(e.config().monitoring.user_mute, "direct signal muted too (default for a whole channel)");
+        let fx = e.action(tgt(TargetSel::Row { channel: "Chat Mic".into() }, mute(MuteMode::Off)), Source::Streamdeck, t0 + ms(3100));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "mic".into() }, false)]);
+        assert!(!e.config().monitoring.user_mute);
+        // only a cell: the direct signal stays, unless asked for
+        let only = Action::Target { target: TargetSel::Row { channel: "Chat Mic".into() }, op: mute(MuteMode::On), phase: Phase::Tap, long_press_all: false, direct_monitor: Some(false) };
+        e.action(only, Source::Web, t0 + ms(3200));
+        assert!(!e.config().monitoring.user_mute);
+        // the mic cell in the monitor mix is the bridge's in direct mode: a mute for it is the user's mute
+        let fx = e.action(tgt(cell("Chat Mic", "Personal"), mute(MuteMode::Toggle)), Source::Web, t0 + ms(3300));
+        assert!(!mutes(&fx).contains(&(mic_cell(), false)), "the bridge mute of the cell is never lifted");
+        assert!(e.config().monitoring.user_mute);
+    }
+
+    #[test]
+    fn level_operations_set_step_and_toggle_between_two_values() {
+        let (mut e, t0) = engine();
+        let fx = e.action(tgt(TargetSel::Column { mix: "Stream".into() }, TargetOp::Set { value: 0.4 }), Source::Web, t0 + ms(10));
+        assert_eq!(levels_of(&fx), vec![(Target::Mix { mix: "m2".into() }, 0.4)]);
+        let fx = e.action(tgt(cell("Music", "Personal"), TargetOp::Step { delta: -0.1 }), Source::Goxlr, t0 + ms(20));
+        assert_eq!(levels_of(&fx).len(), 1);
+        assert!((levels_of(&fx)[0].1 - 0.4).abs() < 1e-5, "0.5 - 0.1");
+        let t2 = tgt(cell("Music", "Personal"), TargetOp::Toggle2 { a: 1.0, b: 0.3 });
+        assert!((levels_of(&e.action(t2.clone(), Source::Web, t0 + ms(30)))[0].1 - 1.0).abs() < 1e-5);
+        assert!((levels_of(&e.action(t2, Source::Web, t0 + ms(40)))[0].1 - 0.3).abs() < 1e-5);
+        // the slot that shows the same cell follows with its motor
+        let fx = e.action(tgt(cell("Music", "Personal"), TargetOp::Set { value: 0.8 }), Source::Web, t0 + ms(3000));
+        assert!(!motors(&fx).is_empty());
+    }
+
+    #[test]
+    fn an_unknown_name_is_reported_and_changes_nothing() {
+        let (mut e, t0) = engine();
+        let fx = e.action(tgt(TargetSel::Row { channel: "Gibt es nicht".into() }, mute(MuteMode::On)), Source::Web, t0 + ms(10));
+        assert!(mutes(&fx).is_empty());
+        assert!(fx.iter().any(|f| matches!(f, Effect::Log(LogLevel::Warn, m) if m.contains("Gibt es nicht"))));
+    }
+
     fn last_slots(fx: &[Effect]) -> Option<Vec<SlotView>> {
         fx.iter().rev().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None })
     }

@@ -191,8 +191,43 @@ fn registry() -> Value {
         { "type": "slot.level.step", "label": "Slot-Pegel ändern", "params": [slot, { "name": "delta", "kind": "number", "min": -1, "max": 1 }] },
         { "type": "monitoring.mode", "label": "Monitoring-Modus", "params": [{ "name": "mode", "kind": "choice", "options": ["direct", "wavelink", "toggle"] }] },
         { "type": "device.reapply", "label": "GoXLR-Konfiguration neu schreiben", "params": [] },
-        { "type": "config.reload", "label": "Konfiguration neu einlesen", "params": [] }
+        { "type": "config.reload", "label": "Konfiguration neu einlesen", "params": [] },
+        { "type": "target", "label": "Ziel steuern (Zelle, Zeile, Spalte)", "params": [
+            { "name": "target", "kind": "target" },
+            { "name": "op", "kind": "target_op" },
+            { "name": "long_press_all", "kind": "bool" },
+            { "name": "direct_monitor", "kind": "bool_opt" }
+        ] }
     ])
+}
+
+/// States of targets (`target` action) for keys and the web UI, from the published snapshot.
+pub(crate) fn target_states(st: &Shared, sels: &[Value]) -> Vec<Value> {
+    let data = snapshot_data(st);
+    let matrix: crate::engine::Matrix = serde_json::from_value(data["matrix"].clone()).unwrap_or_default();
+    let mon = &data["monitoring"];
+    let mon_cell = (mon["mode"] == "direct")
+        .then(|| crate::monitoring::resolve(&matrix, mon["mic_channel"].as_str().unwrap_or(""), mon["monitor_mix"].as_str().unwrap_or("")))
+        .flatten()
+        .map(|(channel, mix)| crate::model::Target::Cell { channel, mix });
+    let user_mute = mon["user_mute"] == true;
+    sels.iter()
+        .map(|v| match serde_json::from_value::<crate::model::TargetSel>(v.clone()) {
+            Err(e) => json!({ "error": format!("ungültiges Ziel: {e}") }),
+            Ok(sel) => match crate::targets::status(&sel, &matrix, mon_cell.as_ref(), user_mute) {
+                Ok(s) => json!({ "state": s.state, "level": s.level }),
+                Err(e) => json!({ "error": e }),
+            },
+        })
+        .collect()
+}
+
+async fn target_state(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let list = body["targets"].as_array().cloned().ok_or_else(|| invalid(vec!["targets: Liste von Zielen erwartet".into()]))?;
+    if list.len() > 64 {
+        return Err(invalid(vec!["höchstens 64 Ziele".into()]));
+    }
+    Ok(Json(json!({ "states": target_states(&st, &list) })))
 }
 
 async fn actions() -> Json<Value> {
@@ -365,6 +400,11 @@ async fn client_loop(mut sock: WebSocket, st: Arc<Shared>, can_act: bool, local:
                                     set_clients(&st, 1);
                                 }
                             }
+                            Some("target_state") => {
+                                let list = v["targets"].as_array().cloned().unwrap_or_default();
+                                let reply = json!({ "type": "target_state", "id": v["id"].clone(), "states": target_states(&st, &list[..list.len().min(64)]) });
+                                if sock.send(Message::Text(reply.to_string())).await.is_err() { break; }
+                            }
                             Some("action") => {
                                 let id = v["id"].clone();
                                 let mut body = v["action"].clone();
@@ -434,6 +474,7 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/config", get(get_config).put(put_config))
         .route("/api/config/export", get(export_config))
         .route("/api/actions", get(actions).post(post_action))
+        .route("/api/target/state", post(target_state))
         .route("/api/backups", get(backups))
         .route("/api/backups/:name/restore", post(restore_backup))
         .route("/api/device/apply", post(device_apply))

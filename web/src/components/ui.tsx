@@ -1,3 +1,4 @@
+import { describeAction, type TargetAction } from '../targets';
 import type { ComponentChildren } from 'preact';
 import type { Conn } from '../api';
 import { isColor } from '../logic';
@@ -87,6 +88,7 @@ export function Loading(props: { text?: string }) {
 
 export function actionSummary(a: { type: string; [k: string]: unknown } | undefined, labels: Map<string, string>): string {
   if (!a || a.type === 'noop') return 'Keine Aktion';
+  if (a.type === 'target' && a.target && a.op) return `Ziel: ${describeAction(a as unknown as TargetAction)}`;
   const base = labels.get(a.type) ?? a.type;
   const params = Object.entries(a)
     .filter(([k]) => k !== 'type')

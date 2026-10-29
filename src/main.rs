@@ -4,6 +4,7 @@ mod api_net;
 mod app;
 mod audio_helper;
 mod belegung;
+mod targets;
 mod audio_out;
 mod autostart;
 mod config;

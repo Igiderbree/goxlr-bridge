@@ -109,6 +109,7 @@ const ACTIONS = [
   { type: 'slot.level.step', label: 'Fader verschieben', params: [{ name: 'slot', kind: 'slot', min: 0, max: 3 }, { name: 'delta', kind: 'number', min: -1, max: 1 }] },
   { type: 'device.reapply', label: 'GoXLR neu schreiben', params: [] },
   { type: 'config.reload', label: 'Konfiguration neu laden', params: [] },
+  { type: 'target', label: 'Ziel steuern (Zelle, Zeile, Spalte)', params: [{ name: 'target', kind: 'target' }, { name: 'op', kind: 'target_op' }, { name: 'long_press_all', kind: 'bool' }, { name: 'direct_monitor', kind: 'bool_opt' }] },
 ];
 
 const TOKEN = 'mock-token-0123456789abcdef';
@@ -489,6 +490,10 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, masked());
     }
     if (m === 'GET' && p === '/api/actions') return send(res, 200, ACTIONS);
+    if (m === 'POST' && p === '/api/target/state') {
+      const body = await readBody(req);
+      return send(res, 200, { states: (body.targets ?? []).map((_t, i) => ({ state: ['unmuted', 'muted', 'mixed'][i % 3], level: 0.8 })) });
+    }
     if (m === 'POST' && p === '/api/actions') {
       const body = await readBody(req);
       try { runAction(body); } catch (e) { return send(res, 422, { errors: [e.message] }); }

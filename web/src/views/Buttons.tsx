@@ -3,6 +3,7 @@ import { api, errorLines, type Action } from '../api';
 import { ActionForm } from '../components/ActionForm';
 import { Loading, PageHeader, actionSummary } from '../components/ui';
 import { edit, notify, useStore, working } from '../store';
+import { micMuteTemplate } from '../targets';
 
 interface Item {
   name: string;
@@ -122,6 +123,7 @@ export function ButtonsView() {
               <p class="muted">
                 Gespeichert: {savedBtn ? actionSummary(savedBtn, lbl) : 'keine Belegung in der Konfiguration (Standard: keine Aktion)'}
               </p>
+              {sel.name === 'MicrophoneMute' && <MicTemplate onPick={(a) => edit((c) => { c.buttons[sel.name] = a; })} />}
               <ActionForm value={act(sel.name) ?? noop} actions={s.actions} groups={cfg.groups} onChange={(a) => edit((c) => { c.buttons[sel.name] = a; })} />
               <div class="row">
                 <button type="button" onClick={() => void run(act(sel.name) ?? noop)} disabled={!act(sel.name) || act(sel.name)!.type === 'noop'}>Jetzt ausführen</button>
@@ -154,3 +156,27 @@ export function ButtonsView() {
     </>
   );
 }
+
+/** Vorlage „Mikrofon stumm (GoXLR-Verhalten)“ für die Cough-Taste, Ziel wählbar. */
+function MicTemplate(props: { onPick: (a: Action) => void }) {
+  const s = useStore();
+  const cfg = working(s);
+  const [mix, setMix] = useState('');
+  const mic = cfg?.monitoring.mic_channel ?? '';
+  const mixes = s.snapshot?.matrix.mixes ?? [];
+  return (
+    <div class="panel-sub" style={{ marginBottom: '12px' }}>
+      <h3>Vorlage: Mikrofon stumm (GoXLR-Verhalten)</h3>
+      <p class="hint">Kurz drücken: stumm umschalten. Lang drücken (1 s): überall stumm. Rot = stumm, Orange = teilweise stumm. Im Modus Direct wird bei „überall“ auch das Direkt-Signal stumm.</p>
+      <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <select value={mix} onChange={(e) => setMix((e.target as HTMLSelectElement).value)} aria-label="Mute-Ziel">
+          <option value="">Überall (Kanal {mic || '?'})</option>
+          {mixes.map((x) => <option key={x.id} value={x.name}>Nur {x.name}</option>)}
+        </select>
+        <button type="button" disabled={!mic} onClick={() => props.onPick(micMuteTemplate(mic, mix || undefined))}>Übernehmen</button>
+      </div>
+      {!mic && <p class="hint">Zuerst auf der Seite Gerät den Mikrofon-Kanal in Wave Link wählen.</p>}
+    </div>
+  );
+}
+

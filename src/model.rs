@@ -356,6 +356,96 @@ pub enum Action {
     DeviceReapply,
     #[serde(rename = "config.reload")]
     ConfigReload,
+    /// Direct control of a Wave Link target (cell, row = channel master, column = mix master,
+    /// or a set of cells), named by the names Wave Link shows. See targets.rs.
+    #[serde(rename = "target")]
+    Target {
+        target: TargetSel,
+        op: TargetOp,
+        /// Press phase from sources that report key down/up (Stream Deck, web); GoXLR buttons
+        /// are tracked by the bridge itself. `tap` = a single press.
+        #[serde(default, skip_serializing_if = "Phase::is_tap")]
+        phase: Phase,
+        /// Long press (1 s) mutes the whole channel ("überall stumm"), like the GoXLR buttons.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        long_press_all: bool,
+        /// Also mute the Direct Monitoring signal (monitoring mode "direct"). Default: yes when
+        /// the whole mic channel is muted (row or long press), otherwise no.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        direct_monitor: Option<bool>,
+    },
+}
+
+/// A Wave Link target by names (channel/mix names as Wave Link shows them).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TargetSel {
+    /// One channel in one mix.
+    Cell { channel: String, mix: String },
+    /// One channel: its master in Wave Link (applies to all mixes).
+    Row { channel: String },
+    /// One mix: its master.
+    Column { mix: String },
+    /// An own group of cells.
+    Set { cells: Vec<CellName> },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CellName {
+    pub channel: String,
+    pub mix: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MuteMode {
+    On,
+    Off,
+    Toggle,
+    /// Muted while held (GoXLR button, Stream Deck key); a tap toggles.
+    Hold,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum TargetOp {
+    Mute { mode: MuteMode },
+    /// Level 0..1.
+    Set { value: f32 },
+    /// Relative change -1..1 (encoders: per detent).
+    Step { delta: f32 },
+    /// Toggle between two levels (e.g. 1.0 <-> 0.3).
+    Toggle2 { a: f32, b: f32 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    #[default]
+    Tap,
+    Down,
+    Up,
+}
+
+impl Phase {
+    pub fn is_tap(&self) -> bool {
+        *self == Phase::Tap
+    }
+}
+
+impl TargetSel {
+    pub fn validate(&self, ctx: &str, errors: &mut Vec<String>) {
+        let ok = |s: &str| !s.trim().is_empty() && s.len() <= 100;
+        let good = match self {
+            TargetSel::Cell { channel, mix } => ok(channel) && ok(mix),
+            TargetSel::Row { channel } => ok(channel),
+            TargetSel::Column { mix } => ok(mix),
+            TargetSel::Set { cells } => !cells.is_empty() && cells.len() <= 32 && cells.iter().all(|c| ok(&c.channel) && ok(&c.mix)),
+        };
+        if !good {
+            errors.push(format!("{ctx}: Ziel braucht Kanal-/Mix-Namen (Zielgruppe: 1 bis 32 Zellen)"));
+        }
+    }
 }
 
 impl Default for Action {
@@ -394,6 +484,16 @@ impl Action {
             }
             Action::SlotLevelSet { value, .. } if !(0.0..=1.0).contains(value) => errors.push(format!("{ctx}: value muss 0..1 sein")),
             Action::SlotLevelStep { delta, .. } if !(-1.0..=1.0).contains(delta) => errors.push(format!("{ctx}: delta muss -1..1 sein")),
+            Action::Target { target, op, .. } => {
+                target.validate(ctx, errors);
+                let unit = |v: &f32| (0.0..=1.0).contains(v);
+                match op {
+                    TargetOp::Set { value } if !unit(value) => errors.push(format!("{ctx}: value muss 0..1 sein")),
+                    TargetOp::Step { delta } if !(-1.0..=1.0).contains(delta) || *delta == 0.0 => errors.push(format!("{ctx}: delta muss -1..1 und nicht 0 sein")),
+                    TargetOp::Toggle2 { a, b } if !unit(a) || !unit(b) => errors.push(format!("{ctx}: Werte müssen 0..1 sein")),
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }

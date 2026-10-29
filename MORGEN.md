@@ -82,6 +82,19 @@ Bekannt: Der Stil `meter` färbt am Gerät nur die ganze Leiste, `gradient_meter
 2. `http://127.0.0.1:47800/#/licht` → „Fader-LEDs: Standard“ (oder Gruppe/Slot): Abschnitt **Ausschlag der Pegelanzeige**: Empfindlichkeit (z. B. +6 dB für leise Quellen), Anzeigebereich (z. B. ab -48 dB), Abfallzeit (z. B. 300 ms), Spitzenhaltung (z. B. 500 ms). Die Live-Vorschau daneben folgt sofort; **Am Gerät testen** zeigt es 12 s am Fader, **Speichern** übernimmt es.
 3. Autostart: System → **Mit Windows starten** einschalten, PC neu starten bzw. ab- und wieder anmelden → Tray-Symbol erscheint, kein Konsolenfenster bleibt offen, `http://127.0.0.1:47800/` erreichbar. Wichtig: der Eintrag zeigt auf `target\release\goxlr-bridge.exe`; für `cargo build --release` die Bridge vorher über das Tray beenden.
 
+## Am Gerät testen
+
+### Ziel-Aktionen (Teil 1)
+Vorher: Bridge mit der neuen Version läuft (siehe Chat), Wave Link offen.
+1. `http://127.0.0.1:47800/#/tasten` → Taste **Cough** wählen → Vorlage „Mikrofon stumm (GoXLR-Verhalten)“ → „Überall“ → Übernehmen → **Speichern**.
+2. Cough kurz drücken: in Wave Link ist der Mikrofon-Kanal (Master) stumm, Cough-LED **rot**. Nochmal kurz: wieder laut, LED aus.
+3. Im Modus Direct: kurz drücken → du hörst dich auch im Kopfhörer nicht mehr (Direkt-Signal mit stumm). Wieder drücken → hörbar.
+4. In Wave Link das Mikrofon nur im Stream-Mix stumm schalten → Cough-LED **orange** (teilweise). Cough drücken → Master stumm (rot).
+5. Vorlage mit „Nur Stream Mix“ übernehmen, speichern: kurz drücken = nur Mikrofon im Stream-Mix stumm. **1 s halten** = überall stumm (LED rot), loslassen ändert nichts; nächster kurzer Druck hebt „überall“ auf.
+6. Eine Taste mit Verhalten „stumm solange gedrückt“ belegen: gedrückt = stumm, loslassen = vorheriger Zustand.
+7. Encoder (z. B. Reverb) auf ein Ziel mit „Relativ ändern“ ±5 % legen: jede Rastung ändert den Wave-Link-Pegel; liegt ein Fader auf demselben Ziel, fährt er mit.
+Zurücksetzen: die Tastenbelegung wieder auf den vorherigen Stand („Auf gespeicherten Stand“ vor dem Speichern bzw. alte Belegung auswählen).
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

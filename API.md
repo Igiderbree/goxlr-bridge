@@ -258,3 +258,23 @@ Die Weboberfläche kann zusätzlich im Heimnetz erreichbar sein. Lokal (`127.0.0
 | `DELETE /api/network/sessions/:short` | lokal | Eine Sitzung widerrufen (`short` aus der Liste) |
 
 Alle Antworten tragen `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` und eine strikte CSP; `/api/*` zusätzlich `Cache-Control: no-store`.
+
+
+## Ziel-Aktionen (`type: "target"`)
+Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt steuern. Ziele werden über ihre **Namen** in Wave Link angegeben (Groß/Klein egal), nicht über IDs.
+
+```json
+{"type":"target",
+ "target": {"kind":"cell","channel":"Chat Mic","mix":"Stream Mix"},
+ "op": {"op":"mute","mode":"toggle"},
+ "long_press_all": true,
+ "direct_monitor": null}
+```
+- `target.kind`: `cell` (Kanal × Mix), `row` (Kanal: **Kanal-Master** in Wave Link, wirkt in allen Mixen), `column` (Mix: **Mix-Master**), `set` (`cells: [{channel, mix}]`, 1–32 Zellen).
+- `op`: `{"op":"mute","mode":"on|off|toggle|hold"}`, `{"op":"set","value":0..1}`, `{"op":"step","delta":-1..1}` (Encoder: je Rastung), `{"op":"toggle2","a":0..1,"b":0..1}` (steht das Ziel bei `a`, geht es auf `b`, sonst auf `a`).
+- `phase` (nur beim Auslösen): `tap` (Standard), `down`, `up`. Stream Deck sendet `down`/`up`; GoXLR-Tasten verfolgt die Bridge selbst. `hold` = stumm solange gedrückt, beim Loslassen kommt der vorherige Zustand zurück; ein `tap` auf `hold` schaltet um.
+- `long_press_all`: 1 s halten = der ganze Kanal (Kanal-Master) überall stumm; kurz drücken wirkt dann beim Loslassen; der nächste kurze Druck hebt „überall stumm“ auf.
+- `direct_monitor`: `true`/`false`/`null` (Standard: mit, wenn der ganze Kanal stumm wird: Zeile oder langes Drücken). Gilt nur im Monitoring-Modus `direct` und nur für den Mikrofon-Kanal; nur ein so gesetztes Stumm wird so auch wieder aufgehoben.
+- Die Zelle Mikrofon × Monitor-Mix gehört im Modus `direct` der Bridge (sie hält sie stumm). Ein Stumm für diese Zelle wird zum Nutzer-Stumm des Direkt-Signals (`monitoring.user_mute`), die Wave-Link-Zelle bleibt unverändert.
+- Zustand: `POST /api/target/state` `{"targets":[TargetSel, …]}` (höchstens 64) → `{"states":[{"state":"muted|unmuted|mixed","level":0..1}|{"error":"…"}]}`; per WebSocket `{"type":"target_state","id":…,"targets":[…]}` → `{"type":"target_state","id":…,"states":[…]}`. Im Netz für „Nur Ansicht“ erlaubt (lesend).
+- Tasten-LED: stumm = rot, teilweise stumm = orange, sonst aus (gedimmt); `set`/`toggle2`: an, wenn der Wert (bzw. B) erreicht ist.

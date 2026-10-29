@@ -1,4 +1,7 @@
 import type { Action, ActionInfo, ActionParam, Group } from '../api';
+import { useStore } from '../store';
+import { defaultTarget, type TargetAction } from '../targets';
+import { TargetEditor } from './TargetEditor';
 import { Field } from './ui';
 
 function defaultFor(p: ActionParam, groups: Group[]): unknown {
@@ -12,12 +15,17 @@ function defaultFor(p: ActionParam, groups: Group[]): unknown {
 }
 
 export function ActionForm(props: { value: Action | undefined; actions: ActionInfo[]; groups: Group[]; onChange: (a: Action) => void; label?: string }) {
+  const s = useStore();
   const value = props.value ?? { type: 'noop' };
   const info = props.actions.find((a) => a.type === value.type);
   // Unbekannter Typ (z. B. neuere Bridge): trotzdem anzeigen.
   const types = info ? props.actions : [...props.actions, { type: value.type, label: value.type, params: [] }];
 
   function setType(type: string) {
+    if (type === 'target') {
+      props.onChange({ type: 'target', target: defaultTarget(s.snapshot?.matrix), op: { op: 'mute', mode: 'toggle' } } as TargetAction);
+      return;
+    }
     const ai = props.actions.find((a) => a.type === type);
     const next: Action = { type };
     ai?.params.forEach((p) => { next[p.name] = defaultFor(p, props.groups); });
@@ -32,7 +40,8 @@ export function ActionForm(props: { value: Action | undefined; actions: ActionIn
           {types.map((a) => <option key={a.type} value={a.type}>{a.label}</option>)}
         </select>
       </Field>
-      {info?.params.map((p) => {
+      {value.type === 'target' && <TargetEditor value={value as TargetAction} matrix={s.snapshot?.matrix} onChange={props.onChange} />}
+      {value.type !== 'target' && info?.params.map((p) => {
         const v = value[p.name];
         if (p.kind === 'slot') {
           return (
