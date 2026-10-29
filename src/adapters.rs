@@ -264,8 +264,10 @@ pub fn supervise_audio(mut be: Box<dyn AudioBackend>, bus: Bus, cmds: Receiver<A
         let started = std::time::Instant::now();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| be.session(&bus, &cmds))) {
             Ok(Err(e)) => {
+                // a reconnect the bridge asked for itself (after standby) is no warning
+                let wanted = format!("{e:#}").contains("Neuverbindung nach dem Standby");
                 if let Some(m) = quiet.report(format!("{}: {e:#}", be.name()), started.elapsed(), std::time::Instant::now()) {
-                    bus.log(LogLevel::Warn, m);
+                    bus.log(if wanted { LogLevel::Info } else { LogLevel::Warn }, m);
                 }
             }
             Ok(Ok(())) => {}
