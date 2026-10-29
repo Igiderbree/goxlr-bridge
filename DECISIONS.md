@@ -219,3 +219,13 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - **Zustandsautomat** (`PowerState`, rein und getestet): dunkel, solange ein Grund besteht (Standby/Shutdown mit Schalter 1, Sperre/Bildschirm aus mit Schalter 2). Gesperrt aufwachen bleibt dunkel bis zum Entsperren.
 - **Watchdog**: Standby wird nicht mehr als Hänger gewertet (siehe Commit „Watchdog: Standby nicht als Hänger werten“, beobachtet am 29.10.).
 - Ersatzsignal: Der Runner der Pegelanzeige gilt als „aus“, solange es dunkel ist (Hilfsprozess beendet, Stille).
+
+
+## D33 Stream Deck: Aktion „Ziel steuern“ (Runde 6, Teil 3)
+
+- Eine Aktion für Taste und Stream-Deck-+-Dial; Einstellungen im Property Inspector (Ziel Zelle/Zeile/Spalte, Kanal- und Mix-Liste live aus `GET /api/matrix` über das Plugin, Operation, Werte in %).
+- Der Zustand (stumm/teilweise/laut, Pegel) kommt von der Bridge (`POST /api/target/state`), nicht aus eigener Rechnung im Plugin: so gilt dieselbe Regel wie für die GoXLR-Tasten (Kanal-Master, Bridge-Mute der Monitor-Zelle). Abfrage gebündelt für alle sichtbaren Tasten, höchstens alle 250 ms, angestoßen durch die Zustandsmeldungen der Bridge.
+- Halten und langes Drücken senden `phase: down/up`; die Zeitmessung (1 s) macht die Bridge, nicht das Plugin.
+- Dial: Drehen = relativ je Rastung (Schritt in %), Drücken = stumm umschalten.
+- Vorlage „Mikrofon stumm“ setzt Zeile = Mikrofon-Kanal der Bridge, umschalten, langes Drücken = überall stumm.
+- Nicht gedoppelt: einzelne Kanal-/Mix-Regler, Gerätewahl, Effekte usw. bleiben beim offiziellen Wave-Link-Plugin.

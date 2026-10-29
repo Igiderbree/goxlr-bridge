@@ -1,6 +1,7 @@
 import streamDeck from "@elgato/streamdeck";
 
-import { BridgeStatus, GroupNext, GroupPrev, GroupSelect, Monitoring, SlotDial, ViewToggle } from "./actions/actions.js";
+import { BridgeStatus, GroupNext, GroupPrev, GroupSelect, Monitoring, SlotDial, TargetControl, ViewToggle } from "./actions/actions.js";
+import { micTemplate } from "./logic/target.js";
 import { bridge } from "./bridge.js";
 import type { BridgeSettings } from "./logic/url.js";
 
@@ -11,6 +12,7 @@ streamDeck.actions.registerAction(new ViewToggle());
 streamDeck.actions.registerAction(new Monitoring());
 streamDeck.actions.registerAction(new BridgeStatus());
 streamDeck.actions.registerAction(new SlotDial());
+streamDeck.actions.registerAction(new TargetControl());
 
 // Globale Einstellungen (Port, Token): bei jeder Aenderung neu verbinden.
 streamDeck.settings.onDidReceiveGlobalSettings((ev) => {
@@ -21,7 +23,15 @@ streamDeck.settings.onDidReceiveGlobalSettings((ev) => {
 streamDeck.ui.onSendToPlugin<{ event?: string }>(async (ev) => {
 	const event = ev.payload?.event;
 	try {
-		if (event === "groups") {
+		if (event === "channels" || event === "mixes") {
+			const m = await bridge.fetchMatrix();
+			const names = event === "channels" ? m.channels.map((c) => c.name) : m.mixes.map((x) => x.name);
+			await streamDeck.ui.sendToPropertyInspector({ event, items: names.map((n) => ({ value: n, label: n })) });
+		} else if (event === "micTemplate") {
+			const mic = await bridge.fetchMicChannel();
+			if (!mic) throw new Error("Mikrofon-Kanal in der Bridge nicht eingerichtet (Seite Geraet)");
+			await ev.action.setSettings(micTemplate(mic));
+		} else if (event === "groups") {
 			const groups = await bridge.fetchGroups();
 			await streamDeck.ui.sendToPropertyInspector({
 				event,

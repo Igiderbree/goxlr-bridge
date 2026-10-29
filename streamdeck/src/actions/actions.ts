@@ -1,5 +1,5 @@
 import { action } from "@elgato/streamdeck";
-import { BridgeStatusBase, DialBase, GroupSelectBase, MonitoringBase, SimpleKeyAction, ViewToggleBase } from "./base.js";
+import { BridgeStatusBase, DialBase, GroupSelectBase, MonitoringBase, SimpleKeyAction, TargetBase, ViewToggleBase } from "./base.js";
 
 const UUID = "com.goxlr-bridge.streamdeck";
 
@@ -31,3 +31,6 @@ export class BridgeStatus extends BridgeStatusBase {}
 
 @action({ UUID: `${UUID}.slot-dial` })
 export class SlotDial extends DialBase {}
+
+@action({ UUID: `${UUID}.target` })
+export class TargetControl extends TargetBase {}

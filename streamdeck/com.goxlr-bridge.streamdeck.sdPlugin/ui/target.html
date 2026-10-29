@@ -1,0 +1,80 @@
+<!doctype html>
+<html>
+	<head lang="de">
+		<title>Ziel steuern</title>
+		<meta charset="utf-8" />
+		<script src="sdpi-components.js"></script>
+	</head>
+	<body>
+		<sdpi-item>
+			<sdpi-button id="mic">Vorlage: Mikrofon stumm (GoXLR-Verhalten)</sdpi-button>
+		</sdpi-item>
+		<sdpi-item label="Ziel">
+			<sdpi-select setting="kind" default="cell">
+				<option value="cell">Zelle (Kanal in einem Mix)</option>
+				<option value="row">Zeile (Kanal in allen Mixen)</option>
+				<option value="column">Spalte (ganzer Mix)</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Kanal">
+			<sdpi-select setting="channel" datasource="channels" loading="Lade Kanaele..." placeholder="Kanal (Zelle/Zeile)"></sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Mix">
+			<sdpi-select setting="mix" datasource="mixes" loading="Lade Mixe..." placeholder="Mix (Zelle/Spalte)"></sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Taste">
+			<sdpi-select setting="op" default="mute">
+				<option value="mute">Stumm</option>
+				<option value="set">Wert setzen</option>
+				<option value="step">Relativ aendern</option>
+				<option value="toggle2">Zwischen zwei Werten wechseln</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Stumm">
+			<sdpi-select setting="mode" default="toggle">
+				<option value="toggle">umschalten</option>
+				<option value="on">stumm</option>
+				<option value="off">laut</option>
+				<option value="hold">stumm solange gedrueckt</option>
+			</sdpi-select>
+		</sdpi-item>
+		<sdpi-item label="Lang druecken">
+			<sdpi-checkbox setting="longPress" label="1 s halten = ueberall stumm"></sdpi-checkbox>
+		</sdpi-item>
+		<sdpi-item label="Wert %">
+			<sdpi-textfield setting="value" placeholder="100 (Wert setzen)" pattern="[0-9]{1,3}"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Schritt %">
+			<sdpi-textfield setting="delta" placeholder="5 oder -5 (Relativ)"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Wert A / B %">
+			<sdpi-textfield setting="a" placeholder="A: 100"></sdpi-textfield>
+			<sdpi-textfield setting="b" placeholder="B: 30"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Dial je Rastung %">
+			<sdpi-textfield setting="dialStep" placeholder="2 (Stream Deck +)"></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Port">
+			<sdpi-textfield global setting="port" placeholder="47800" pattern="[0-9]{1,5}" required></sdpi-textfield>
+		</sdpi-item>
+		<sdpi-item label="Token">
+			<sdpi-password global setting="token" placeholder="aus der Weboberflaeche (Bereich Stream Deck)"></sdpi-password>
+		</sdpi-item>
+		<sdpi-item>
+			<sdpi-button id="reload">Verbindung pruefen / Listen neu laden</sdpi-button>
+		</sdpi-item>
+		<p style="font-size: 11px; color: #9a9a9a; padding: 0 12px">
+			Taste zeigt den Zustand: rot = stumm, orange = teilweise stumm, sonst Pegel. Zeile = Kanal-Master in Wave Link, Spalte = Mix-Master.
+			Stream Deck +: Drehen aendert den Pegel, Druecken schaltet stumm.
+		</p>
+		<script>
+			const { streamDeckClient } = SDPIComponents;
+			document.getElementById("reload").addEventListener("click", () => {
+				setTimeout(() => document.querySelectorAll("sdpi-select[datasource]").forEach((e) => e.refresh && e.refresh()), 800);
+			});
+			document.getElementById("mic").addEventListener("click", () => {
+				streamDeckClient.send("sendToPlugin", { event: "micTemplate" });
+			});
+		</script>
+	</body>
+</html>

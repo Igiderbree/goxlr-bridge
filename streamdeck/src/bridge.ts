@@ -160,6 +160,30 @@ export class Bridge {
 		return this.getJson<GroupInfo[]>("/api/groups");
 	}
 
+	/** Kanal- und Mixnamen aus Wave Link (für den Property Inspector). */
+	fetchMatrix(): Promise<{ channels: { name: string }[]; mixes: { name: string }[] }> {
+		return this.getJson("/api/matrix");
+	}
+
+	/** Name des Mikrofon-Kanals in Wave Link (Monitoring-Einstellung der Bridge). */
+	async fetchMicChannel(): Promise<string> {
+		const c = await this.getJson<{ monitoring?: { mic_channel?: string } }>("/api/config");
+		return c.monitoring?.mic_channel ?? "";
+	}
+
+	/** Zustände von Zielen (stumm/laut/teilweise, Pegel), wie die Bridge sie sieht. */
+	async targetStates(targets: unknown[]): Promise<{ state?: "muted" | "unmuted" | "mixed"; level?: number | null; error?: string }[]> {
+		if (targets.length === 0) return [];
+		const res = await fetch(httpUrl(this.port, "/api/target/state"), {
+			method: "POST",
+			headers: authHeaders(this.token, true),
+			body: JSON.stringify({ targets }),
+			signal: AbortSignal.timeout(3000)
+		});
+		if (!res.ok) throw new Error(`HTTP ${res.status}`);
+		return ((await res.json()) as { states: [] }).states;
+	}
+
 	/** Sendet eine Action (WebSocket, sonst REST). Liefert true bei Erfolg. */
 	async send(action: BridgeAction): Promise<boolean> {
 		if (this.ws && this.connected && this.ws.readyState === 1) {

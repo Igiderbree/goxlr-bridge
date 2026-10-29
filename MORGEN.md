@@ -109,6 +109,14 @@ Mit echtem Standby (machst du selbst):
 5. Herunterfahren: beim nächsten Herunterfahren auf den GoXLR schauen (wird dunkel, bevor der PC aus ist). Nach dem nächsten Start im Log nach `Herunterfahren/Neustart/Abmelden: GoXLR abgedunkelt in … ms` und `Windows beendet die Sitzung: Aufräumen … nach … ms` suchen.
 6. Optional: Schalter „Auch bei Bildschirmsperre“ an, speichern, **Win+L** → GoXLR dunkel; entsperren → wieder da.
 
+### Stream Deck „Ziel steuern“ (Teil 3)
+1. Plugin installieren: Doppelklick auf `<Projektordner>\streamdeck\dist\com.goxlr-bridge.streamdeck.streamDeckPlugin` (Version 0.3.0.0, ersetzt die alte).
+2. Aktion **GoXLR Bridge → Ziel steuern** auf eine Taste ziehen. Im Property Inspector **Vorlage: Mikrofon stumm** klicken (Port/Token wie bei den anderen Aktionen).
+3. Taste drücken: Mikrofon in Wave Link stumm, Taste **rot** „stumm“. Gleichzeitig zeigt die Cough-Taste am GoXLR rot (falls dort dieselbe Vorlage liegt). In Wave Link wieder einschalten → Taste wird „laut“.
+4. Eine zweite Taste: Ziel „Zelle“, Kanal z. B. Music, Mix z. B. Stream Mix, Taste „Wert setzen“ 30 % → drücken: Pegel 30 %, Taste aktiv.
+5. Stream Deck +: Aktion auf einen Dial legen, Ziel wählen. Drehen ändert den Pegel (Anzeige in %), Drücken schaltet stumm.
+6. Halten testen: Stumm „stumm solange gedrückt“ → gedrückt halten = stumm, loslassen = vorher.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).
