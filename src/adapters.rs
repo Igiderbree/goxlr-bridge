@@ -155,12 +155,74 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_millis([500, 1000, 2000, 3000, 5000][attempt.min(4) as usize])
 }
 
+/// Keeps a device that is simply absent (GoXLR without power, Wave Link closed) from filling
+/// the log: the same error is logged once, then only as a reminder every 10 minutes. A session
+/// that ran for a while, or a different error, starts over.
+#[derive(Default)]
+pub struct Repeats {
+    last: Option<(String, std::time::Instant, u32)>,
+}
+
+pub const REPEAT_REMIND: Duration = Duration::from_secs(600);
+
+impl Repeats {
+    pub fn report(&mut self, msg: String, session_ran: Duration, now: std::time::Instant) -> Option<String> {
+        if session_ran > Duration::from_secs(30) {
+            self.last = None;
+        }
+        match &mut self.last {
+            Some((m, since, n)) if *m == msg => {
+                *n += 1;
+                if now.duration_since(*since) >= REPEAT_REMIND {
+                    let text = format!("{msg} (weiterhin, {} Versuche seit {} min)", n, now.duration_since(*since).as_secs() / 60);
+                    *since = now;
+                    *n = 0;
+                    Some(text)
+                } else {
+                    None
+                }
+            }
+            _ => {
+                self.last = Some((msg.clone(), now, 0));
+                Some(msg)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod repeat_tests {
+    use super::*;
+
+    #[test]
+    fn an_absent_device_is_logged_once_then_every_ten_minutes() {
+        let t0 = std::time::Instant::now();
+        let mut r = Repeats::default();
+        let s = Duration::from_millis(10);
+        assert_eq!(r.report("GoXLR: no GoXLR found".into(), s, t0).as_deref(), Some("GoXLR: no GoXLR found"));
+        for k in 1..100u64 {
+            assert!(r.report("GoXLR: no GoXLR found".into(), s, t0 + Duration::from_secs(5 * k)).is_none());
+        }
+        let again = r.report("GoXLR: no GoXLR found".into(), s, t0 + REPEAT_REMIND).unwrap();
+        assert!(again.contains("weiterhin"), "{again}");
+        // a different error is news
+        assert!(r.report("GoXLR: something else".into(), s, t0 + REPEAT_REMIND + s).is_some());
+        // after a session that ran for a while the same error is news again
+        assert!(r.report("GoXLR: something else".into(), Duration::from_secs(60), t0 + REPEAT_REMIND + s * 2).is_some());
+    }
+}
+
 pub fn supervise_controller(mut dev: Box<dyn ControllerDevice>, bus: Bus, cmds: Receiver<ControllerCmd>) {
     let mut attempt = 0;
+    let mut quiet = Repeats::default();
     while !bus.stopped() {
         let started = std::time::Instant::now();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| dev.session(&bus, &cmds))) {
-            Ok(Err(e)) => bus.log(LogLevel::Warn, format!("{}: {e:#}", dev.name())),
+            Ok(Err(e)) => {
+                if let Some(m) = quiet.report(format!("{}: {e:#}", dev.name()), started.elapsed(), std::time::Instant::now()) {
+                    bus.log(LogLevel::Warn, m);
+                }
+            }
             Ok(Ok(())) => {}
             Err(_) => bus.log(LogLevel::Error, format!("{}: interner Fehler (Panic), Verbindung wird neu aufgebaut", dev.name())),
         }
@@ -172,10 +234,15 @@ pub fn supervise_controller(mut dev: Box<dyn ControllerDevice>, bus: Bus, cmds: 
 
 pub fn supervise_audio(mut be: Box<dyn AudioBackend>, bus: Bus, cmds: Receiver<AudioCmd>) {
     let mut attempt = 0;
+    let mut quiet = Repeats::default();
     while !bus.stopped() {
         let started = std::time::Instant::now();
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| be.session(&bus, &cmds))) {
-            Ok(Err(e)) => bus.log(LogLevel::Warn, format!("{}: {e:#}", be.name())),
+            Ok(Err(e)) => {
+                if let Some(m) = quiet.report(format!("{}: {e:#}", be.name()), started.elapsed(), std::time::Instant::now()) {
+                    bus.log(LogLevel::Warn, m);
+                }
+            }
             Ok(Ok(())) => {}
             Err(_) => bus.log(LogLevel::Error, format!("{}: interner Fehler (Panic), Verbindung wird neu aufgebaut", be.name())),
         }
