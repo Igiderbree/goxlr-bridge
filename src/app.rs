@@ -304,6 +304,7 @@ impl Core {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
             let now = Instant::now();
+            self.shared.beats.beat(Thread::Core, "Tick");
             self.guarded("Tick", |c| {
                 let fx = c.engine.tick(now);
                 c.dispatch(fx, now);
@@ -314,6 +315,7 @@ impl Core {
             }
             self.shared.beats.beat(Thread::Core, "Warten");
             if self.dirty && now.duration_since(self.last_publish) >= PUBLISH_EVERY {
+                self.shared.beats.beat(Thread::Core, "Veröffentlichen");
                 self.guarded("Zustand veröffentlichen", |c| c.publish(now));
                 self.dirty = false; // after a panic as well: no endless retry
             }
@@ -498,11 +500,25 @@ fn limits(t: Thread) -> (Duration, Duration) {
     }
 }
 
+/// The watchdog's own 2 s sleep took this much longer: the whole process stood still.
+const SUSPEND_GAP: Duration = Duration::from_secs(10);
+
 fn watchdog(shared: Arc<Shared>) {
     let started = Instant::now();
     let mut reported = [false; 3];
+    let mut last_round = Instant::now();
     loop {
         std::thread::sleep(Duration::from_secs(2));
+        // Standby/hibernation: Instant keeps counting while the PC sleeps (observed 2026-10-29:
+        // after 10 min of standby the core was taken for hung and the process restarted). The
+        // watchdog itself did not run either, so that time belongs to nobody.
+        let gap = last_round.elapsed();
+        last_round = Instant::now();
+        if gap >= SUSPEND_GAP {
+            shared.beats.excuse_all();
+            shared.add_log(LogLevel::Info, format!("Watchdog: Prozess stand {} s still (Standby oder Ruhezustand), Zeiten neu gesetzt", gap.as_secs()));
+            continue;
+        }
         for t in Thread::ALL {
             let (age_ms, stage, active) = shared.beats.status(t);
             let age = Duration::from_millis(age_ms);

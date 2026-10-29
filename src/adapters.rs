@@ -98,6 +98,15 @@ impl Beats {
     }
 
     /// (age in ms, stage, active)
+    /// After the whole process stood still (standby, hibernation): every thread gets a fresh
+    /// beat, so the time asleep is not taken for a hang. The stage stays for the log.
+    pub fn excuse_all(&self) {
+        let now = self.now_ms();
+        for l in &self.last {
+            l.store(now, Ordering::Relaxed);
+        }
+    }
+
     pub fn status(&self, t: Thread) -> (u64, &'static str, bool) {
         let age = self.now_ms().saturating_sub(self.last[t as usize].load(Ordering::Relaxed));
         (age, *self.stage[t as usize].lock_ok(), self.active[t as usize].load(Ordering::Relaxed))
@@ -193,6 +202,18 @@ impl Repeats {
 #[cfg(test)]
 mod repeat_tests {
     use super::*;
+
+    #[test]
+    fn excusing_gives_every_thread_a_fresh_beat_and_keeps_its_stage() {
+        let b = Beats::new();
+        b.set_active(Thread::Core, true);
+        b.beat(Thread::Core, "Warten");
+        std::thread::sleep(Duration::from_millis(30));
+        assert!(b.status(Thread::Core).0 >= 30);
+        b.excuse_all();
+        let (age, stage, active) = b.status(Thread::Core);
+        assert!(age < 30 && stage == "Warten" && active);
+    }
 
     #[test]
     fn an_absent_device_is_logged_once_then_every_ten_minutes() {
