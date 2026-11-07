@@ -17,3 +17,7 @@ Entscheidung des Nutzers. Vorhandener Code bleibt und wird nicht entfernt; es wi
 | Line Out und Console | gebaut (Seite Gerät, Belegung), vorerst nicht genutzt; die Testschritte dazu in `MORGEN.md` sind damit optional |
 
 Offene Ideen stehen in `ROADMAP.md`, Entscheidungen in `DECISIONS.md`, Testschritte in `MORGEN.md`.
+
+## Bekannte Risiken
+- Smart App Control kann eine neu gebaute, unsignierte Bridge blockieren (DECISIONS D37). Dann startet sie auch beim Autostart nicht; im Zweifel nach einem PC-Neustart prüfen, ob sie läuft.
+

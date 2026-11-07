@@ -274,3 +274,20 @@ Quelle: goxlr-utility, Commit `49ab4e4` (Pfade relativ zum Repository).
 - **Nicht aus dem Quellcode ableitbar:** wie das Blinken mit zwei Farben am Gerät aussieht und welcher Teil des Encoder-Rings bei Stellung 0 „aktiv“ zeigt. Am Gerät prüfen.
 - **Vorschau:** rechnet im Browser nach denselben Regeln (`web/src/lighting.ts`, getestet). Die Leuchtstärke „gedimmt“ ist dort nur angenähert.
 
+
+## D35 Tests am Gerät jederzeit, auch im Spiel
+
+Entscheidung des Nutzers, ersetzt die Wartelogik: Neustarts der Bridge, kurze Motorfahrten und Schreibtests sind jederzeit erlaubt, auch wenn er spielt oder streamt. Vorher kurz Bescheid geben, nicht auf Antwort warten, nicht auf das Ende von Spielen warten, keine Wächter-Prozesse. Der Ausgangszustand wird danach wiederhergestellt. Unverändert: Standby, Ruhezustand, Abmelden, Neustart und Herunterfahren löst Claude nie selbst aus.
+
+## D36 Fader-Kanäle beim erneuten Schreiben nicht anfassen
+
+Fehler (reproduziert 2026-11-07): Das Nachschreiben der Konfiguration 5 s nach dem Verbinden (`bccb4f5`) setzte auch die Lautstärke der Fader-Kanäle. Das ist die Motorposition: Der Fader fuhr auf 255, die Engine hielt das für eine Hand und schickte es an Wave Link (Game von 40 auf 100 %). Bei einem Start kurz davor trat es nicht auf, die Ursache dieses Unterschieds ist nicht geklärt.
+
+Regel: Läuft die Bridge, schreibt `setup::reapply` alles außer den Lautstärken der Fader-Kanäle (Nachschreiben, `device.reapply`, Änderungen der Gerätekonfiguration). Nur beim Verbinden und nach einem Reset, wenn das Gerät nichts mehr weiß, schreibt `setup::apply` auch sie; danach fährt die Engine die Fader mit Motorfenster auf ihre Pegel. Geprüft über zwei Neustarts: Der Pegel blieb bei 40,4 %.
+
+## D37 Smart App Control beim Einspielen
+
+Auf dem PC ist Smart App Control aktiv, die Bridge ist unsigniert. Am 2026-11-07 wurde eine frisch gebaute Datei zweimal blockiert (Code Integrity 3033/3077, Policy `0283ac0f-fff1-49ae-ada1-8a933130cad6`); erneutes Binden aus demselben Stand lief, drei weitere Bauten ebenfalls. Warum, ist nicht bekannt. Claude schaltet die Richtlinie nicht ab und umgeht sie nicht, das entscheidet der Nutzer.
+
+Einspielen deshalb so: alte Datei umbenennen, bauen, Bridge tauschen, und die alte Datei erst löschen, wenn die neue läuft; sonst die alte wieder starten. So läuft die Bridge während des Bauens weiter.
+

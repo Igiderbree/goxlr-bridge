@@ -6,6 +6,34 @@ use crate::protocol::{self, Channel};
 use anyhow::Result;
 
 pub fn apply(x: &mut Goxlr, cfg: &Config) -> Result<()> {
+    write(x, cfg, volumes_to_write(cfg, false))
+}
+
+/// The same while the bridge is running: a fader channel's volume IS the position of the motor, so
+/// it stays untouched. Writing it would move the fader, and its readings would reach Wave Link as
+/// if a hand had moved it (seen 2026-11-07: Game jumped from 40 to 100 %, 5 s after every start).
+pub fn reapply(x: &mut Goxlr, cfg: &Config) -> Result<()> {
+    write(x, cfg, volumes_to_write(cfg, true))
+}
+
+/// Volumes in writing order: explicit ones from the config, fader-only channels start at 0.
+fn volumes_to_write(cfg: &Config, keep_faders: bool) -> Vec<(Channel, u8)> {
+    let mut volumes: Vec<(Channel, u8)> = cfg.faders.iter().map(|c| (*c, 0)).collect();
+    for (ch, v) in &cfg.volumes {
+        volumes.retain(|(c, _)| c != ch);
+        volumes.push((*ch, *v));
+    }
+    // Mic Monitor (direct monitoring level in the headphones) is always written, default off
+    if !volumes.iter().any(|(c, _)| *c == Channel::MicMonitor) {
+        volumes.push((Channel::MicMonitor, 0));
+    }
+    if keep_faders {
+        volumes.retain(|(c, _)| !cfg.faders.contains(c));
+    }
+    volumes
+}
+
+fn write(x: &mut Goxlr, cfg: &Config, volumes: Vec<(Channel, u8)>) -> Result<()> {
     // 1. fader assignment
     for (i, ch) in cfg.faders.iter().enumerate() {
         x.assign_fader(i as u8, *ch as u8)?;
@@ -19,16 +47,7 @@ pub fn apply(x: &mut Goxlr, cfg: &Config) -> Result<()> {
         x.set_channel_state(ch as u8, false)?;
     }
 
-    // 3. volumes: explicit ones from the config, fader-only channels start at 0
-    let mut volumes: Vec<(Channel, u8)> = cfg.faders.iter().map(|c| (*c, 0)).collect();
-    for (ch, v) in &cfg.volumes {
-        volumes.retain(|(c, _)| c != ch);
-        volumes.push((*ch, *v));
-    }
-    // Mic Monitor (direct monitoring level in the headphones) is always written, default off
-    if !volumes.iter().any(|(c, _)| *c == Channel::MicMonitor) {
-        volumes.push((Channel::MicMonitor, 0));
-    }
+    // 3. volumes
     for (ch, v) in volumes {
         x.set_channel_volume(ch as u8, v)?;
     }
@@ -88,6 +107,25 @@ pub fn neutralise_effects(x: &mut Goxlr) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn writing_again_leaves_the_fader_channels_alone() {
+        let cfg = Config {
+            mic_type: MicType::Dynamic,
+            mic_gain: 0,
+            routing: Vec::new(),
+            // what the level display asks for: all four fader channels at 255
+            volumes: vec![(Channel::Game, 255), (Channel::Chat, 255), (Channel::Music, 255), (Channel::Sample, 255), (Channel::Headphones, 167)],
+            faders: [Channel::Game, Channel::Chat, Channel::Music, Channel::Sample],
+            neutral_effects: false,
+        };
+        let first = volumes_to_write(&cfg, false);
+        assert!(first.contains(&(Channel::Game, 255)), "the first write sets everything");
+        let again = volumes_to_write(&cfg, true);
+        assert!(again.iter().all(|(c, _)| !cfg.faders.contains(c)), "no motor moves: {again:?}");
+        assert!(again.contains(&(Channel::Headphones, 167)), "the rest is written as before");
+        assert!(again.contains(&(Channel::MicMonitor, 0)));
+    }
 
     #[test]
     fn neutral_effects_cover_all_effect_switches_and_encoders() {

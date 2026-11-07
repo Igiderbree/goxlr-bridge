@@ -210,3 +210,31 @@ Vorher hing der Test: WASAPI-Aufrufe aus dem Bridge-Prozess (in dem auch die TC-
 
 ## Feste Belegung (Runde 4, Teil B)
 Siehe Tabelle in API.md („Feste Belegung“). Umsetzung: `belegung.rs` (rein, getestet): `routing(io)` → Routing ohne Monitoring-Anteil; `expand(device)` → vollständige Gerätekonfiguration; `monitoring::device_for` ergänzt im Modus Direct `mic → headphones` (und `→ line_out`, wenn Line Out den Kopfhörer kopiert und `mic_monitor` an ist); `levelsim::apply` setzt bei eingeschalteter Pegelanzeige die vier Kanäle auf 255. Reihenfolge in der Engine: `expand` → Monitoring → Pegelanzeige. Prüfung beim Laden/PUT: `belegung::check` (Fader fest, Routing = Belegung, io-Pegel nicht in `volumes`, Rückkopplungsregel).
+
+## Fader nach Wave Link: Weg und Messung
+
+Weg heute: Treiber meldet „Eingabe geändert“ (eigener Thread, `notify.rs`) → GoXLR-Thread liest die Werte sofort, noch vor Anzeige-Schreibbefehlen (`goxlr_adapter.rs`) → Kern (`engine.rs`, erster Wert sofort, danach höchstens alle 16 ms der neueste) → Wave-Link-Thread, den ein Befehl sofort weckt (`wl_adapter.rs`, je Ziel wartet nur der neueste Wert auf die Antwort des vorigen). 100 ms Sicherheitslesen, falls eine Meldung ausbleibt. Gemessen wird mit `latency.rs` (API.md).
+
+**Ablauf:** Messfahrt `POST /api/latency/run` auf Fader 3 (Game), 6 s, kleine Motorschritte alle 200 ms, Pegel danach wiederhergestellt. Alle Werte in ms, am 2026-11-07.
+
+| Abschnitt | Vorher, Median / 95 % / Max | Nachher, Spiel läuft: Median / 95 % / Max | Nachher, Spiel beendet: Median / 95 % / Max |
+|---|---|---|---|
+| Treiber meldet bis Wert gelesen | 30,7 / 97,1 / 97,1 | 3,3–4,9 / 4,4–10,5 / 13,9 | 3,3–3,4 / 4,4–4,5 / 6,7 |
+| davon Anfrage ans Gerät | 18,5 / 35,0 / 35,0 | 3,3–4,3 / 4,4–7,0 / 12,9 | 3,3–3,4 / 4,2–4,5 / 6,7 |
+| in den Kern | nicht auswertbar (Messfehler) | 0 / 0,1–0,5 / 1,6 | 0 / 0 / 0 |
+| Warten auf den Sendetakt | 0 / 57,6 / 57,6 | 0 / 15,1–19,0 / 30,2 | 0 / 19,9–21,9 / 26,3 |
+| Warteschlange und Wave-Link-Thread | 13,4 / 29,4 / 29,4 | 0,1 / 0,2–0,6 / 1,2 | 0,1 / 0,1–0,2 / 0,2 |
+| **Gesamt bis an Wave Link geschrieben** | **79,6 / 115,3 / 115,3** | **4,3–6,3 / 18,5–30,3 / 34,1** | **3,7 / 22,7–25,2 / 30,0** |
+| Antwort von Wave Link | 33,9 / 53,4 / 53,4 | 15,3–15,4 / 24,7–31,4 / 57,8 | 15,0–15,4 / 24,5–25,0 / 26,5 |
+| Gesamt bis Wave Link geantwortet hat | 126,3 / 147,7 / 147,7 | 24,2–27,0 / 38,4–65,1 / 88,1 | 18,6–22,8 / 38,1–40,6 / 45,2 |
+| Proben | 5 | 47, 46, 41 | 101, 81, 99 |
+| Fortnite und OBS | beide liefen | beide liefen | OBS lief; Fortnite war beim Prüfen nach den Läufen beendet, der genaue Zeitpunkt ist nicht bekannt |
+
+Spannen: kleinster und größter Wert der drei Läufe; beim Maximum der größte.
+
+**Einordnung, ehrlich:**
+- **Ziel erreicht:** Unter 30 ms bis an Wave Link im Median und 95 % weit überwiegend; das Maximum lag im Spiel mit 34 ms knapp darüber. Die hohen Werte sind der gewollte Sendetakt (ein Wert wartet, damit Wave Link nicht geflutet wird).
+- **Wave Link ist jetzt der größte Abschnitt.** Seine Antwort dauert im Median rund 15 ms, unter Last im Maximum 58 ms (bei den ersten Läufen dieser Fassung auch 99 ms), und darauf hat die Bridge keinen Einfluss. Bis Wave Link geantwortet hat, liegen 95 % bei 38 bis 65 ms, das Ziel gilt also nur bis „an Wave Link geschrieben“. Die Antwort ist eine Obergrenze: Wann der Pegel im Ton wirkt, misst das nicht.
+- **Vergleich mit Vorbehalt:** Die Vorher-Messung hat nur 5 Proben, weil die Totzone damals die kleinen Motorschritte schluckte; heute zählt in der Messfahrt jede Ablesung. Sie ist ein Größenordnungs-Vergleich, keine Statistik. Die Motorfahrt ist außerdem nicht dieselbe wie eine Hand.
+- **Mögliche Stockungen unter Last:** Passiv mitgemessen ergaben vier echte Bewegungen der alten Fassung im Spiel 1,3 bis 2,2 s bis Wave Link (Median 1,6 s), dabei auch 412 ms Antwort von Wave Link und 588 ms Geräteanfrage. Das waren einzelne Stockungen; parallel liefen teils meine Build-Läufe, die Ursache ist nicht geklärt. Mit der neuen Fassung liegen noch keine echten Handbewegungen vor (Seite System, „Fader-Latenz messen“).
+

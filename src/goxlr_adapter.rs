@@ -161,9 +161,15 @@ impl GoxlrAdapter {
         Ok(())
     }
 
-    fn apply_device(&self, x: &mut Goxlr) -> Result<()> {
+    /// `running`: the faders stay where they are (see `setup::reapply`). False after connecting and
+    /// after a reset, when the device knows nothing; the engine then moves the faders to their levels.
+    fn apply_device(&self, x: &mut Goxlr, running: bool) -> Result<()> {
         let cfg = config::resolve(&self.device)?;
-        setup::apply(x, &cfg)?;
+        if running {
+            setup::reapply(x, &cfg)?;
+        } else {
+            setup::apply(x, &cfg)?;
+        }
         // writing the configuration unmutes everything: a mute that is on stays on
         if self.mic_device_muted {
             write_mic_mute(x, true)?;
@@ -346,7 +352,7 @@ impl ControllerDevice for GoxlrAdapter {
         let serial = protocol::describe_serial(&x.hardware_info(HwInfo::SerialNumber)?);
         let new_format = firmware_tuple(&fw_bytes) >= (1, 3, 40);
         bus.beats.beat(Thread::Goxlr, "Konfiguration schreiben");
-        self.apply_device(&mut x)?;
+        self.apply_device(&mut x, false)?;
         log_diag(bus, &mut x);
         bus.log(LogLevel::Info, format!("GoXLR verbunden: Firmware {firmware}, Seriennummer {serial}"));
         bus.controller(ControllerEvent::Info { firmware: firmware.clone(), serial: serial.clone() });
@@ -364,7 +370,7 @@ impl ControllerDevice for GoxlrAdapter {
         // Right after the GoXLR appears (cold start, PC restart) its audio side registers with
         // Windows a moment later and can lose the routing without the command counter jumping
         // (observed 2026-10-26: no headphone audio until the configuration was written again).
-        // So the same configuration is written twice more; same values, nothing jumps.
+        // So the same configuration is written twice more, without the fader positions.
         let connected_at = Instant::now();
         let mut rewrites: Vec<Duration> = REWRITE_AFTER_CONNECT.to_vec();
         bus.controller(ControllerEvent::State(ConnState::Connected));
@@ -459,7 +465,7 @@ impl ControllerDevice for GoxlrAdapter {
                     ControllerCmd::ApplyDevice(d) => {
                         self.device = d;
                         bus.beats.beat(Thread::Goxlr, "Konfiguration schreiben");
-                        self.apply_device(&mut x)?;
+                        self.apply_device(&mut x, true)?;
                         faders = self.faders()?;
                         self.forget_display();
                         bus.log(LogLevel::Info, "GoXLR-Konfiguration neu geschrieben");
@@ -494,7 +500,9 @@ impl ControllerDevice for GoxlrAdapter {
             if rewrites.first().is_some_and(|d| connected_at.elapsed() >= *d) {
                 let d = rewrites.remove(0);
                 bus.beats.beat(Thread::Goxlr, "Konfiguration nachschreiben");
-                self.apply_device(&mut x)?;
+                self.apply_device(&mut x, true)?;
+                // nothing tells the engine about this write: a fader that reacts anyway is not a hand
+                self.faders_quiet_until = Some(Instant::now() + FADER_TRAVEL);
                 self.forget_display();
                 bus.log(LogLevel::Info, format!("GoXLR-Konfiguration {} s nach dem Verbinden erneut geschrieben (Absicherung beim Start)", d.as_secs()));
             }
@@ -520,7 +528,7 @@ impl ControllerDevice for GoxlrAdapter {
                 bus.controller(ControllerEvent::Reset);
                 bus.beats.beat(Thread::Goxlr, "Neuschreiben nach Reset");
                 x.full_init()?;
-                self.apply_device(&mut x)?;
+                self.apply_device(&mut x, false)?;
                 self.forget_display();
                 seen_resets = x.device_resets;
                 last = x.button_states()?;

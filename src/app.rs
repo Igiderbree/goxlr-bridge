@@ -338,9 +338,11 @@ impl Core {
         crate::util::raise_thread_priority();
         self.shared.beats.set_active(Thread::Core, true);
         loop {
-            let now = Instant::now();
             match rx.recv_timeout(Duration::from_millis(10)) {
-                Ok(m) => self.guarded("Nachricht", |c| c.handle(m, now)),
+                Ok(m) => {
+                    let now = Instant::now(); // after the wait, or a message would look up to 10 ms older
+                    self.guarded("Nachricht", |c| c.handle(m, now))
+                }
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             }
