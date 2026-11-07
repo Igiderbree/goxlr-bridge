@@ -102,7 +102,7 @@ export function TargetEditor(props: { value: TargetAction; matrix: Matrix | unde
         <>
           <label class="check field">
             <input type="checkbox" checked={!!a.long_press_all} onChange={(e) => props.onChange({ ...a, long_press_all: (e.target as HTMLInputElement).checked })} />
-            Lang drücken (1 s) = überall stumm <span class="muted">(wie am GoXLR; kurz drücken wirkt dann beim Loslassen)</span>
+            Lang drücken (0,5 s) = überall stumm <span class="muted">(wie am GoXLR; kurz drücken wirkt dann beim Loslassen)</span>
           </label>
           <Field label="Direct Monitoring beim Stummschalten">
             <select

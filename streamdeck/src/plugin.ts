@@ -30,7 +30,7 @@ streamDeck.ui.onSendToPlugin<{ event?: string }>(async (ev) => {
 		} else if (event === "micTemplate") {
 			const mic = await bridge.fetchMicChannel();
 			if (!mic) throw new Error("Mikrofon-Kanal in der Bridge nicht eingerichtet (Seite Geraet)");
-			await ev.action.setSettings(micTemplate(mic));
+			await ev.action.setSettings(micTemplate(mic, (ev.payload as { mode?: string }).mode === "toggle" ? "toggle" : "hold"));
 		} else if (event === "groups") {
 			const groups = await bridge.fetchGroups();
 			await streamDeck.ui.sendToPropertyInspector({

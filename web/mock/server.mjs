@@ -493,7 +493,7 @@ const server = http.createServer(async (req, res) => {
     if (m === 'POST' && p === '/api/power/simulate') return send(res, 200, { ok: true, dark: false });
     if (m === 'POST' && p === '/api/target/state') {
       const body = await readBody(req);
-      return send(res, 200, { states: (body.targets ?? []).map((_t, i) => ({ state: ['unmuted', 'muted', 'mixed'][i % 3], level: 0.8 })) });
+      return send(res, 200, { states: (body.targets ?? []).map((_t, i) => ({ state: ['unmuted', 'muted', 'mixed'][i % 3], all: false, level: 0.8 })) });
     }
     if (m === 'POST' && p === '/api/actions') {
       const body = await readBody(req);

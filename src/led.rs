@@ -17,6 +17,7 @@ pub const SCRIBBLE_LEN: usize = 1024;
 
 const STATE_COLOUR1: u8 = 0x01;
 const STATE_DIMMED1: u8 = 0x02;
+const STATE_FLASHING: u8 = 0x03;
 
 /// (target name, start index in 4-byte units) for the 1.3.40+ layout; two colours per button.
 const BUTTON_STARTS: [(&str, usize); 24] = [
@@ -103,7 +104,11 @@ pub fn states_in_bit_order(leds: &[LedView]) -> [u8; 24] {
     let mut out = [STATE_DIMMED1; 24];
     for (bit, name) in crate::protocol::BUTTON_NAMES.iter().enumerate() {
         if let Some(l) = leds.iter().find(|l| l.button == *name) {
-            out[bit] = if l.on { STATE_COLOUR1 } else { STATE_DIMMED1 };
+            out[bit] = match (l.blink, l.on) {
+                (true, _) => STATE_FLASHING,
+                (false, true) => STATE_COLOUR1,
+                (false, false) => STATE_DIMMED1,
+            };
         }
     }
     out
@@ -298,7 +303,7 @@ mod tests {
     #[test]
     fn map_layout_and_byte_order() {
         let slots: Vec<SlotView> = (0..4).map(|i| view(i, "#102030")).collect();
-        let leds = vec![LedView { button: "Fader1Mute".into(), on: true, colour: "#FF0000".into() }];
+        let leds = vec![LedView { button: "Fader1Mute".into(), on: true, colour: "#FF0000".into(), blink: false }];
         let map = build(&slots, &leds, 100).unwrap();
         // Fader1Mute starts at entry 12: colour 1 = blue, green, red, 0
         assert_eq!(&map[48..52], &[0x00, 0x00, 0xFF, 0x00]);
@@ -307,7 +312,7 @@ mod tests {
         assert_eq!(&map[0..4], &[0x30, 0x20, 0x10, 0x00]);
         assert_eq!(COLOUR_MAP_LEN, 520);
         // highest used byte: MicrophoneMute colour 2 ends at 519
-        let map = build(&slots, &[LedView { button: "MicrophoneMute".into(), on: false, colour: "#FFFFFF".into() }], 100).unwrap();
+        let map = build(&slots, &[LedView { button: "MicrophoneMute".into(), on: false, colour: "#FFFFFF".into(), blink: false }], 100).unwrap();
         assert_eq!(&map[512..516], &[255, 255, 255, 0]);
     }
 
@@ -321,12 +326,12 @@ mod tests {
     #[test]
     fn state_array_is_in_bit_order() {
         let leds = vec![
-            LedView { button: "Bleep".into(), on: true, colour: "#000000".into() },
-            LedView { button: "EffectSelect1".into(), on: true, colour: "#000000".into() },
+            LedView { button: "Bleep".into(), on: true, colour: "#000000".into(), blink: false },
+            LedView { button: "EffectSelect1".into(), on: true, colour: "#000000".into(), blink: true },
         ];
         let s = states_in_bit_order(&leds);
         assert_eq!(s[22], STATE_COLOUR1); // Bleep = bit 22
-        assert_eq!(s[0], STATE_COLOUR1); // EffectSelect1 = bit 0
+        assert_eq!(s[0], STATE_FLASHING); // EffectSelect1 = bit 0
         assert_eq!(s[1], STATE_DIMMED1);
     }
 

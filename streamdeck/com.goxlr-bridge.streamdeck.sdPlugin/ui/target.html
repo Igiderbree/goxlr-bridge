@@ -7,7 +7,8 @@
 	</head>
 	<body>
 		<sdpi-item>
-			<sdpi-button id="mic">Vorlage: Mikrofon stumm (GoXLR-Verhalten)</sdpi-button>
+			<sdpi-button id="mic">Vorlage: Mikrofon stumm, halten</sdpi-button>
+				<sdpi-button id="micToggle">Vorlage: Mikrofon stumm, umschalten</sdpi-button>
 		</sdpi-item>
 		<sdpi-item label="Ziel">
 			<sdpi-select setting="kind" default="cell">
@@ -39,7 +40,7 @@
 			</sdpi-select>
 		</sdpi-item>
 		<sdpi-item label="Lang druecken">
-			<sdpi-checkbox setting="longPress" label="1 s halten = ueberall stumm"></sdpi-checkbox>
+			<sdpi-checkbox setting="longPress" label="0,5 s halten = ueberall stumm"></sdpi-checkbox>
 		</sdpi-item>
 		<sdpi-item label="Wert %">
 			<sdpi-textfield setting="value" placeholder="100 (Wert setzen)" pattern="[0-9]{1,3}"></sdpi-textfield>
@@ -73,7 +74,10 @@
 				setTimeout(() => document.querySelectorAll("sdpi-select[datasource]").forEach((e) => e.refresh && e.refresh()), 800);
 			});
 			document.getElementById("mic").addEventListener("click", () => {
-				streamDeckClient.send("sendToPlugin", { event: "micTemplate" });
+				streamDeckClient.send("sendToPlugin", { event: "micTemplate", mode: "hold" });
+			});
+			document.getElementById("micToggle").addEventListener("click", () => {
+				streamDeckClient.send("sendToPlugin", { event: "micTemplate", mode: "toggle" });
 			});
 		</script>
 	</body>

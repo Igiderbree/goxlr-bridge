@@ -162,18 +162,23 @@ function MicTemplate(props: { onPick: (a: Action) => void }) {
   const s = useStore();
   const cfg = working(s);
   const [mix, setMix] = useState('');
+  const [mode, setMode] = useState<'hold' | 'toggle'>('hold');
   const mic = cfg?.monitoring.mic_channel ?? '';
   const mixes = s.snapshot?.matrix.mixes ?? [];
   return (
     <div class="panel-sub" style={{ marginBottom: '12px' }}>
       <h3>Vorlage: Mikrofon stumm (GoXLR-Verhalten)</h3>
-      <p class="hint">Kurz drücken: stumm umschalten. Lang drücken (1 s): überall stumm. Rot = stumm, Orange = teilweise stumm. Im Modus Direct wird bei „überall“ auch das Direkt-Signal stumm.</p>
+      <p class="hint">Halten: stumm, solange die Taste gedrückt ist. Umschalten: kurz drücken schaltet beim Loslassen um, 0,5 s halten macht überall stumm (LED blinkt), der nächste kurze Druck hebt alles auf. Rot = stumm, Orange = teilweise stumm. Im Modus Direct wird bei „überall“ auch das Direkt-Signal stumm.</p>
       <div class="row" style={{ gap: '8px', flexWrap: 'wrap' }}>
+        <select value={mode} onChange={(e) => setMode((e.target as HTMLSelectElement).value as 'hold' | 'toggle')} aria-label="Verhalten">
+          <option value="hold">Halten</option>
+          <option value="toggle">Umschalten</option>
+        </select>
         <select value={mix} onChange={(e) => setMix((e.target as HTMLSelectElement).value)} aria-label="Mute-Ziel">
           <option value="">Überall (Kanal {mic || '?'})</option>
           {mixes.map((x) => <option key={x.id} value={x.name}>Nur {x.name}</option>)}
         </select>
-        <button type="button" disabled={!mic} onClick={() => props.onPick(micMuteTemplate(mic, mix || undefined))}>Übernehmen</button>
+        <button type="button" disabled={!mic} onClick={() => props.onPick(micMuteTemplate(mic, mix || undefined, mode))}>Übernehmen</button>
       </div>
       {!mic && <p class="hint">Zuerst auf der Seite Gerät den Mikrofon-Kanal in Wave Link wählen.</p>}
     </div>

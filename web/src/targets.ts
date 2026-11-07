@@ -114,15 +114,16 @@ export function validateTargetAction(a: TargetAction): string[] {
 }
 
 /**
- * Vorlage „Mikrofon stumm (GoXLR-Verhalten)“: kurz drücken = stumm umschalten (überall oder nur
- * in einem Mix), lang drücken (1 s) = überall stumm; im Modus Direct wird das Direkt-Signal mit
- * stummgeschaltet, wenn überall stumm.
+ * Vorlage „Mikrofon stumm (GoXLR-Verhalten)“, belegt in DECISIONS D31. `hold` (Standard wie im
+ * Utility): stumm, solange gedrückt. `toggle`: kurz = umschalten beim Loslassen, 0,5 s halten =
+ * überall stumm (LED blinkt), der nächste kurze Druck hebt alles auf. Im Modus Direct wird das
+ * Direkt-Signal mitgeschaltet, wenn der ganze Kanal stumm wird.
  */
-export function micMuteTemplate(micChannel: string, onlyMix?: string): TargetAction {
+export function micMuteTemplate(micChannel: string, onlyMix?: string, mode: 'hold' | 'toggle' = 'hold'): TargetAction {
   return {
     type: 'target',
     target: onlyMix ? { kind: 'cell', channel: micChannel, mix: onlyMix } : { kind: 'row', channel: micChannel },
-    op: { op: 'mute', mode: 'toggle' },
-    long_press_all: true,
+    op: { op: 'mute', mode },
+    long_press_all: mode === 'toggle',
   };
 }

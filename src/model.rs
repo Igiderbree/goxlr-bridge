@@ -366,7 +366,7 @@ pub enum Action {
         /// are tracked by the bridge itself. `tap` = a single press.
         #[serde(default, skip_serializing_if = "Phase::is_tap")]
         phase: Phase,
-        /// Long press (1 s) mutes the whole channel ("überall stumm"), like the GoXLR buttons.
+        /// Long press (0.5 s) mutes the whole channel ("überall stumm"), like the GoXLR buttons.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         long_press_all: bool,
         /// Also mute the Direct Monitoring signal (monitoring mode "direct"). Default: yes when

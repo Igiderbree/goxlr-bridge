@@ -37,6 +37,8 @@ describe("Ziel steuern", () => {
 		expect(targetDialView(true, s, { state: "unmuted", level: 0.42 })).toEqual({ title: "Chat Mic", value: "42 %", indicator: 42 });
 	});
 	it("Vorlage Mikrofon stumm", () => {
-		expect(micTemplate("Chat Mic")).toEqual({ kind: "row", channel: "Chat Mic", op: "mute", mode: "toggle", longPress: true });
+		expect(micTemplate("Chat Mic")).toEqual({ kind: "row", channel: "Chat Mic", op: "mute", mode: "hold", longPress: false });
+		expect(micTemplate("Chat Mic", "toggle")).toEqual({ kind: "row", channel: "Chat Mic", op: "mute", mode: "toggle", longPress: true });
+		expect(targetKeyView(true, { kind: "cell", channel: "Chat Mic", mix: "Stream Mix" }, { state: "muted", all: true, level: 0.5 }).subtitle).toBe("ueberall stumm");
 	});
 });

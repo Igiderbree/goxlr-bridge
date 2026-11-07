@@ -233,12 +233,14 @@ pub struct SlotView {
     pub led: FaderLedView,
 }
 
-/// Lighting of one controller button: `colour` is `#RRGGBB`; `on` = bright, otherwise dimmed.
+/// Lighting of one controller button: `colour` is `#RRGGBB`; `on` = bright, otherwise dimmed;
+/// `blink` = the device's flashing state ("muted everywhere" by a long press, DECISIONS D31).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LedView {
     pub button: String,
     pub on: bool,
     pub colour: String,
+    pub blink: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -345,6 +347,8 @@ pub struct Snapshot {
     pub slots: Vec<SlotSnapshot>,
     pub buttons_pressed: Vec<String>,
     pub matrix: Matrix,
+    /// Channels muted "everywhere" by a long press of a `target` action.
+    pub muted_all: Vec<String>,
 }
 
 // ------------------------------------------------------------ engine
@@ -423,8 +427,9 @@ struct TargetPress {
     long_fired: bool,
 }
 
-/// Long press that mutes the whole channel ("überall stumm", like the GoXLR buttons).
-pub const LONG_PRESS: Duration = Duration::from_millis(1000);
+/// Long press that mutes the whole channel ("überall stumm"): the Utility's default hold time
+/// (DECISIONS D31).
+pub const LONG_PRESS: Duration = Duration::from_millis(500);
 const MIXED_COLOUR: &str = "#FF9F0A";
 
 /// "Am Gerät testen": a LED setting shown for a while on one slot, optionally with a motor sweep.
@@ -649,9 +654,9 @@ impl Engine {
                         Err(_) => (false, NEUTRAL.into()),
                         Ok(r) => match op {
                             TargetOp::Mute { .. } => match self.t_state(&r) {
+                                _ if r.channels().iter().any(|c| self.t_all(c)) => (true, MUTED.into()),
                                 MuteState::Muted => (true, MUTED.into()),
                                 MuteState::Mixed => (true, MIXED_COLOUR.into()),
-                                MuteState::Unmuted if r.channels().iter().any(|c| self.tgt_all.contains(c)) => (true, MUTED.into()),
                                 MuteState::Unmuted => (false, ACCENT.into()),
                             },
                             TargetOp::Set { value } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - value).abs() < 0.02), ACCENT.into()),
@@ -662,7 +667,13 @@ impl Engine {
                     Some(Action::Noop) | None => (false, "#000000".into()),
                     Some(_) => (false, NEUTRAL.into()),
                 };
-                LedView { button: (*name).to_string(), on, colour }
+                let blink = match self.cfg.buttons.get(*name) {
+                    Some(Action::Target { target, op: TargetOp::Mute { .. }, .. }) => {
+                        targets::resolve(target, &self.matrix).is_ok_and(|r| r.channels().iter().any(|c| self.t_all(c)))
+                    }
+                    _ => false,
+                };
+                LedView { button: (*name).to_string(), on, colour, blink }
             })
             .collect()
     }
@@ -1311,6 +1322,12 @@ impl Engine {
         targets::mute_state(r, &self.matrix, |t| self.slot_muted(t))
     }
 
+    /// "Everywhere" of a long press holds as long as the channel master really is muted; a master
+    /// unmuted in Wave Link ends it, so the LED never shows a mute that is gone.
+    fn t_all(&self, channel: &str) -> bool {
+        self.tgt_all.contains(channel) && self.matrix.muted(&Target::Channel { channel: channel.to_string() }) == Some(true)
+    }
+
     fn t_set_mute(&mut self, t: &Target, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
         if self.is_mon_cell(t) {
             self.mon_set_user_mute(muted, now, fx);
@@ -1349,13 +1366,19 @@ impl Engine {
         self.t_direct(r, whole, dm, muted, now, fx);
     }
 
-    /// A short press: lifts a "mute everywhere" first, otherwise on/off/toggle (hold = toggle).
+    /// A short press: lifts a "mute everywhere" first, together with the button's own target (one
+    /// press ends every mute state, DECISIONS D31), otherwise on/off/toggle (hold = toggle).
     fn t_press(&mut self, r: &Resolved, whole: bool, dm: Option<bool>, mode: MuteMode, now: Instant, fx: &mut Vec<Effect>) {
-        let all: Vec<String> = r.channels().into_iter().filter(|c| self.tgt_all.contains(c)).collect();
+        let all: Vec<String> = r.channels().into_iter().filter(|c| self.t_all(c)).collect();
+        for c in r.channels() {
+            self.tgt_all.remove(&c); // also forgets one that ended in Wave Link
+        }
         if !all.is_empty() {
             for c in all {
-                self.tgt_all.remove(&c);
                 self.t_set_mute(&Target::Channel { channel: c }, false, now, fx);
+            }
+            for t in r.targets() {
+                self.t_set_mute(&t, false, now, fx);
             }
             self.t_direct(r, true, dm, false, now, fx);
             return;
@@ -1740,6 +1763,7 @@ impl Engine {
             slots,
             buttons_pressed: self.pressed.iter().cloned().collect(),
             matrix: self.matrix.clone(),
+            muted_all: self.tgt_all.iter().filter(|c| self.t_all(c)).cloned().collect(),
         }
     }
 }
@@ -2606,9 +2630,9 @@ mod tests {
         assert_eq!(mutes(&fx), vec![(Target::Cell { channel: "c1".into(), mix: "m2".into() }, true)]);
         press(&mut e, "Bleep", true, t0 + ms(400));
         press(&mut e, "Bleep", false, t0 + ms(500)); // unmuted again
-        // long press: after 1 s the channel master is muted, the release changes nothing more
+        // long press: after LONG_PRESS the channel master is muted, the release changes nothing more
         press(&mut e, "Bleep", true, t0 + ms(1000));
-        assert!(mutes(&e.tick(t0 + ms(1500))).is_empty());
+        assert!(mutes(&e.tick(t0 + ms(1400))).is_empty());
         let fx = e.tick(t0 + ms(1000) + LONG_PRESS + ms(10));
         assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, true)]);
         assert!(mutes(&press(&mut e, "Bleep", false, t0 + ms(2500))).is_empty());
@@ -2617,6 +2641,69 @@ mod tests {
         press(&mut e, "Bleep", true, t0 + ms(3000));
         let fx = press(&mut e, "Bleep", false, t0 + ms(3200));
         assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, false)]);
+    }
+
+    fn blink_of(e: &Engine, name: &str) -> (bool, bool, String) {
+        let l = e.leds(&e.views()).into_iter().find(|l| l.button == name).unwrap();
+        (l.on, l.blink, l.colour)
+    }
+
+    #[test]
+    fn long_press_flashes_and_one_press_ends_every_mute_state_like_the_utility() {
+        let (mut e, t0) = engine();
+        let a = Action::Target { target: cell("Chat", "Stream"), op: mute(MuteMode::Toggle), phase: Phase::Tap, long_press_all: true, direct_monitor: None };
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), a.clone());
+        });
+        // short press: muted to one mix, solid
+        press(&mut e, "Bleep", true, t0 + ms(10));
+        press(&mut e, "Bleep", false, t0 + ms(100));
+        assert_eq!(blink_of(&e, "Bleep"), (true, false, "#FF3B30".to_string()));
+        // long press on top: flashing, also shown to other clients
+        press(&mut e, "Bleep", true, t0 + ms(200));
+        e.tick(t0 + ms(200) + LONG_PRESS + ms(10));
+        assert_eq!(blink_of(&e, "Bleep"), (true, true, "#FF3B30".to_string()));
+        assert_eq!(e.snapshot(t0 + ms(800)).muted_all, vec!["c1".to_string()]);
+        press(&mut e, "Bleep", false, t0 + ms(900));
+        // one short press: master and cell are both open again
+        press(&mut e, "Bleep", true, t0 + ms(1000));
+        let fx = press(&mut e, "Bleep", false, t0 + ms(1100));
+        assert_eq!(
+            mutes(&fx),
+            vec![(Target::Channel { channel: "c1".into() }, false), (Target::Cell { channel: "c1".into(), mix: "m2".into() }, false)]
+        );
+        assert_eq!(blink_of(&e, "Bleep").1, false);
+        assert!(e.snapshot(t0 + ms(1200)).muted_all.is_empty());
+    }
+
+    #[test]
+    fn a_master_unmuted_in_wave_link_ends_the_flashing() {
+        let (mut e, t0) = engine();
+        let a = Action::Target { target: cell("Chat", "Stream"), op: mute(MuteMode::Toggle), phase: Phase::Tap, long_press_all: true, direct_monitor: None };
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), a.clone());
+        });
+        press(&mut e, "Bleep", true, t0 + ms(10));
+        e.tick(t0 + ms(10) + LONG_PRESS + ms(10));
+        assert!(blink_of(&e, "Bleep").1);
+        e.matrix.set_muted(&Target::Channel { channel: "c1".into() }, false);
+        assert_eq!(blink_of(&e, "Bleep"), (false, false, "#4C8DFF".to_string()));
+        assert!(e.snapshot(t0 + ms(800)).muted_all.is_empty());
+    }
+
+    #[test]
+    fn hold_mode_ignores_the_long_press_like_the_utility() {
+        let (mut e, t0) = engine();
+        let a = Action::Target { target: TargetSel::Row { channel: "Chat".into() }, op: mute(MuteMode::Hold), phase: Phase::Tap, long_press_all: true, direct_monitor: None };
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), a.clone());
+        });
+        let fx = press(&mut e, "Bleep", true, t0 + ms(10));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, true)], "acts on press");
+        assert!(mutes(&e.tick(t0 + ms(10) + LONG_PRESS + ms(10))).is_empty());
+        assert!(!blink_of(&e, "Bleep").1);
+        let fx = press(&mut e, "Bleep", false, t0 + ms(900));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: "c1".into() }, false)], "open again on release");
     }
 
     #[test]

@@ -211,11 +211,12 @@ pub(crate) fn target_states(st: &Shared, sels: &[Value]) -> Vec<Value> {
         .flatten()
         .map(|(channel, mix)| crate::model::Target::Cell { channel, mix });
     let user_mute = mon["user_mute"] == true;
+    let muted_all: Vec<String> = serde_json::from_value(data["muted_all"].clone()).unwrap_or_default();
     sels.iter()
         .map(|v| match serde_json::from_value::<crate::model::TargetSel>(v.clone()) {
             Err(e) => json!({ "error": format!("ungültiges Ziel: {e}") }),
-            Ok(sel) => match crate::targets::status(&sel, &matrix, mon_cell.as_ref(), user_mute) {
-                Ok(s) => json!({ "state": s.state, "level": s.level }),
+            Ok(sel) => match crate::targets::status(&sel, &matrix, mon_cell.as_ref(), user_mute, &muted_all) {
+                Ok(s) => json!({ "state": s.state, "all": s.all, "level": s.level }),
                 Err(e) => json!({ "error": e }),
             },
         })

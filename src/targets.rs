@@ -124,13 +124,16 @@ pub fn mute_state(r: &Resolved, m: &Matrix, muted: impl Fn(&Target) -> bool) -> 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct Status {
     pub state: MuteState,
+    /// Muted "everywhere" by a long press: also a cell target counts as muted then.
+    pub all: bool,
     pub level: Option<f32>,
 }
 
-pub fn status(sel: &TargetSel, m: &Matrix, mon_cell: Option<&Target>, user_mute: bool) -> Result<Status, String> {
+pub fn status(sel: &TargetSel, m: &Matrix, mon_cell: Option<&Target>, user_mute: bool, muted_all: &[String]) -> Result<Status, String> {
     let r = resolve(sel, m)?;
-    let state = mute_state(&r, m, |t| if Some(t) == mon_cell { user_mute } else { m.muted(t).unwrap_or(false) });
-    Ok(Status { state, level: level(&r, m) })
+    let all = r.channels().iter().any(|c| muted_all.contains(c));
+    let state = if all { MuteState::Muted } else { mute_state(&r, m, |t| if Some(t) == mon_cell { user_mute } else { m.muted(t).unwrap_or(false) }) };
+    Ok(Status { state, all, level: level(&r, m) })
 }
 
 /// Current level of a resolved target (a set: its first cell).
@@ -231,11 +234,15 @@ mod tests {
         mx.channels[0].mixes[0].muted = true; // bridge mute (direct monitoring)
         let mon = Target::Cell { channel: "mic".into(), mix: "p".into() };
         let row = TargetSel::Row { channel: "Mic".into() };
-        assert_eq!(status(&row, &mx, Some(&mon), false).unwrap().state, MuteState::Unmuted);
-        assert_eq!(status(&row, &mx, None, false).unwrap().state, MuteState::Mixed);
+        assert_eq!(status(&row, &mx, Some(&mon), false, &[]).unwrap().state, MuteState::Unmuted);
+        assert_eq!(status(&row, &mx, None, false, &[]).unwrap().state, MuteState::Mixed);
         let c = TargetSel::Cell { channel: "Mic".into(), mix: "Personal Mix".into() };
-        assert_eq!(status(&c, &mx, Some(&mon), true).unwrap(), Status { state: MuteState::Muted, level: Some(0.5) });
-        assert!(status(&TargetSel::Row { channel: "x".into() }, &mx, None, false).is_err());
+        assert_eq!(status(&c, &mx, Some(&mon), true, &[]).unwrap(), Status { state: MuteState::Muted, all: false, level: Some(0.5) });
+        assert!(status(&TargetSel::Row { channel: "x".into() }, &mx, None, false, &[]).is_err());
+        // a long press muted the channel: its unmuted cell counts as muted too
+        let open = TargetSel::Cell { channel: "Mic".into(), mix: "Stream Mix".into() };
+        let s = status(&open, &mx, None, false, &["mic".to_string()]).unwrap();
+        assert_eq!((s.state, s.all), (MuteState::Muted, true));
     }
 
     #[test]

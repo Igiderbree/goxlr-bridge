@@ -16,7 +16,7 @@ export type TargetSettings = {
 	dialStep?: string | number; // Prozent je Rastung (Dial)
 };
 
-export type TargetStatus = { state?: "muted" | "unmuted" | "mixed"; level?: number | null; error?: string };
+export type TargetStatus = { state?: "muted" | "unmuted" | "mixed"; all?: boolean; level?: number | null; error?: string };
 
 export type Phase = "tap" | "down" | "up";
 
@@ -104,6 +104,7 @@ export function targetKeyView(connected: boolean, s: TargetSettings, st: TargetS
 	if (!st || st.error) return { title, subtitle: st?.error ? "nicht gefunden" : "…", status: "dimmed" };
 	const op = s.op ?? "mute";
 	if (op === "mute") {
+		if (st.all) return { title, subtitle: "ueberall stumm", status: "active", color: "#DC2626" };
 		if (st.state === "muted") return { title, subtitle: "stumm", status: "active", color: "#DC2626" };
 		if (st.state === "mixed") return { title, subtitle: "teilweise", status: "active", color: "#F59E0B" };
 		return { title, subtitle: "laut", status: "inactive" };
@@ -127,9 +128,9 @@ export function targetDialView(connected: boolean, s: TargetSettings, st: Target
 	return { title, value: st.state === "muted" ? "stumm" : pct(st.level), indicator: Math.round(st.level * 100) };
 }
 
-/** Vorlage „Mikrofon stumm“: überall (Kanal-Master), kurz = umschalten, lang = überall stumm. */
-export function micTemplate(micChannel: string): TargetSettings {
-	return { kind: "row", channel: micChannel, op: "mute", mode: "toggle", longPress: true };
+/** Vorlage „Mikrofon stumm“ (DECISIONS D31): Halten wie der Standard im Utility, oder Umschalten mit langem Druck = überall. */
+export function micTemplate(micChannel: string, mode: "hold" | "toggle" = "hold"): TargetSettings {
+	return { kind: "row", channel: micChannel, op: "mute", mode, longPress: mode === "toggle" };
 }
 
 /** Schlüssel für den Zustands-Cache je Ziel. */

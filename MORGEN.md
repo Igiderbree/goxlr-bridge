@@ -90,7 +90,7 @@ Vorher: Bridge mit der neuen Version läuft (siehe Chat), Wave Link offen.
 2. Cough kurz drücken: in Wave Link ist der Mikrofon-Kanal (Master) stumm, Cough-LED **rot**. Nochmal kurz: wieder laut, LED aus.
 3. Im Modus Direct: kurz drücken → du hörst dich auch im Kopfhörer nicht mehr (Direkt-Signal mit stumm). Wieder drücken → hörbar.
 4. In Wave Link das Mikrofon nur im Stream-Mix stumm schalten → Cough-LED **orange** (teilweise). Cough drücken → Master stumm (rot).
-5. Vorlage mit „Nur Stream Mix“ übernehmen, speichern: kurz drücken = nur Mikrofon im Stream-Mix stumm. **1 s halten** = überall stumm (LED rot), loslassen ändert nichts; nächster kurzer Druck hebt „überall“ auf.
+5. Vorlage mit „Nur Stream Mix“ übernehmen, speichern: kurz drücken = nur Mikrofon im Stream-Mix stumm. **0,5 s halten** = überall stumm (LED **blinkt** rot), loslassen ändert nichts; ein kurzer Druck hebt alles auf (auch das Stumm im Stream-Mix). Dafür beim Verhalten „Umschalten“ wählen, Standard der Vorlage ist jetzt „Halten“ (stumm, solange gedrückt).
 6. Eine Taste mit Verhalten „stumm solange gedrückt“ belegen: gedrückt = stumm, loslassen = vorheriger Zustand.
 7. Encoder (z. B. Reverb) auf ein Ziel mit „Relativ ändern“ ±5 % legen: jede Rastung ändert den Wave-Link-Pegel; liegt ein Fader auf demselben Ziel, fährt er mit.
 Zurücksetzen: die Tastenbelegung wieder auf den vorherigen Stand („Auf gespeicherten Stand“ vor dem Speichern bzw. alte Belegung auswählen).
@@ -121,6 +121,11 @@ Mit echtem Standby (machst du selbst):
 1. Licht & Anzeige: Schalter „Fader dabei auf 0 fahren“ ist an (Standard). „Testen: 5 Sekunden dunkel“ drücken.
 2. Erwartet: LEDs aus, danach fahren alle vier Fader nach unten; nach 5 s fahren sie auf ihre Positionen zurück. Die Pegel in Wave Link ändern sich dabei nicht.
 3. Log: `… abgedunkelt in … ms, Fader auf 0, Ersatzsignal gestoppt`.
+
+### Blinken der Cough-Taste (D31)
+1. Cough-Taste mit Verhalten „Umschalten“ belegt (deine aktuelle Belegung passt): 0,5 s halten.
+2. Erwartet: Taste blinkt, Mikrofon in Wave Link überall stumm. Prüfen: In welchen Farben blinkt sie (Rot/Schwarz?), und ist das gut sichtbar?
+3. Kurz drücken: Blinken aus, Mikrofon überall frei. Das Blinken selbst macht die Firmware; ob es so aussieht, steht nicht im Quellcode.
 
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.

@@ -32,8 +32,11 @@ describe('Ziel-Aktionen', () => {
     expect(defaultTarget(m)).toEqual({ kind: 'cell', channel: 'Chat Mic', mix: 'Personal Mix' });
   });
   it('Vorlage Mikrofon stumm: überall bzw. nur ein Mix, lang drücken = überall', () => {
-    const all = micMuteTemplate('Chat Mic');
-    expect(all.target).toEqual({ kind: 'row', channel: 'Chat Mic' });
+    const hold = micMuteTemplate('Chat Mic');
+    expect(hold.target).toEqual({ kind: 'row', channel: 'Chat Mic' });
+    expect(hold.op).toEqual({ op: 'mute', mode: 'hold' });
+    expect(hold.long_press_all).toBe(false);
+    const all = micMuteTemplate('Chat Mic', undefined, 'toggle');
     expect(all.long_press_all).toBe(true);
     expect(all.op).toEqual({ op: 'mute', mode: 'toggle' });
     expect(micMuteTemplate('Chat Mic', 'Stream Mix').target).toEqual({ kind: 'cell', channel: 'Chat Mic', mix: 'Stream Mix' });
