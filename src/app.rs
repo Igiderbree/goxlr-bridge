@@ -213,6 +213,7 @@ impl Core {
         let stage = match &msg {
             Msg::Controller(_) => "Controller-Ereignis",
             Msg::LatencyBegin { .. } | Msg::LatencyMotor { .. } | Msg::LatencyEnd => "Latenzmessung",
+            Msg::LightTest { .. } | Msg::LightTestStop => "Farbtest",
             Msg::Audio(_) => "Audio-Ereignis",
             Msg::Action { .. } => "Action",
             Msg::SetConfig(_) => "Konfiguration übernehmen",
@@ -284,6 +285,14 @@ impl Core {
             }
             Msg::TestFader { slot, value } => {
                 let fx = self.engine.test_motor(slot, value, now);
+                self.dispatch(fx, now);
+            }
+            Msg::LightTest { lighting, state, seconds } => {
+                let fx = self.engine.light_test(*lighting, state, seconds, now);
+                self.dispatch(fx, now);
+            }
+            Msg::LightTestStop => {
+                let fx = self.engine.light_test_stop(now);
                 self.dispatch(fx, now);
             }
             Msg::LatencyBegin { slot, reply } => {

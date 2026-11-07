@@ -34,6 +34,9 @@ pub enum Msg {
     LevelSim { active: bool, hold: bool, style: Option<crate::model::FaderStyle> },
     /// Feasibility test: move a fader without Wave Link noticing.
     TestFader { slot: usize, value: u8 },
+    /// "Am Gerät testen" of the colours: nothing is saved.
+    LightTest { lighting: Box<crate::model::Lighting>, state: crate::engine::LightState, seconds: u64 },
+    LightTestStop,
     /// Latency measurement: the motor moves `slot` and its readings count as a hand on the fader.
     LatencyBegin { slot: usize, reply: Sender<Result<u8, String>> },
     LatencyMotor { slot: usize, value: u8 },

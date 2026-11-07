@@ -149,6 +149,11 @@ function evalCurve(c, x) {
 
 // --- Fader-LEDs (Rechnung wie API.md) ---
 const HEXRE = /^#[0-9a-fA-F]{6}$/;
+function mockLatency() {
+  const stage = (p50) => ({ n: 40, mean: p50, p50, p95: p50 * 2, max: p50 * 3 });
+  return { running: false, seconds: 5, samples: 40, stages: { detect: stage(6), read: stage(4), core: stage(0.1), hold: stage(0), wl_queue: stage(0.2), wl_reply: stage(3), to_wire: stage(7), to_reply: stage(10) }, all_reads: stage(4) };
+}
+
 function validateLed(l) {
   const e = [];
   if (!l || typeof l !== 'object') return ['led: Objekt erwartet'];
@@ -523,6 +528,11 @@ const server = http.createServer(async (req, res) => {
       log('info', `Autostart ${autostart ? 'an' : 'aus'}`);
       return send(res, 200, { ok: true });
     }
+    if (p === '/api/lighting/test') {
+      return send(res, 200, m === 'POST' ? { ok: true, seconds: 10 } : { ok: true });
+    }
+    if (m === 'GET' && p === '/api/latency') return send(res, 200, mockLatency());
+    if (m === 'POST' && p === '/api/latency') return send(res, 200, mockLatency());
     if (m === 'POST' && p === '/api/led/test') {
       const body = await readBody(req);
       const errors = body ? validateLed(body.led) : ['Ungültiges JSON'];

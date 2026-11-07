@@ -18,7 +18,7 @@ export const STYLES: { id: FaderStyle; label: string; hint: string }[] = [
 ];
 
 /** Textfeld mit lokalem Entwurf: uebernimmt nur gueltige Eingaben, zeigt sonst den Fehlerzustand. */
-function DraftInput(props: {
+export function DraftInput(props: {
   value: string;
   parse: (s: string) => string | null | undefined;
   onCommit: (s: string) => void;
@@ -50,7 +50,7 @@ function DraftInput(props: {
   );
 }
 
-const parseHex = (s: string) => {
+export const parseHex = (s: string) => {
   const t = s.trim().startsWith('#') ? s.trim() : `#${s.trim()}`;
   return /^#[0-9a-fA-F]{6}$/.test(t) ? t.toUpperCase() : null;
 };

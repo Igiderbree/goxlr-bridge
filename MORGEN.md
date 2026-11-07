@@ -139,6 +139,21 @@ Mit echtem Standby (machst du selbst):
 4. Gegenprobe: Stumm nur im Chat Mix (kurzer Druck) lässt den Mic-Kanal frei.
 5. Während „stumm“: `Konfiguration neu schreiben` (Seite Gerät) ausführen, es muss stumm bleiben. Dann Master in Wave Link aufheben: Das Gerät wird frei.
 
+### Farben
+1. Seite **Farben** (`http://127.0.0.1:47800/#/farben`). Es muss alles aussehen wie vorher, solange nichts eingestellt ist: Prüfe am Gerät, ob sich nach dem Update eine Taste verändert hat.
+2. Cough anklicken, „An (stumm)“ auf Grün, unten „Tasten: alle an“ und „10 Sekunden am Gerät zeigen“: Cough leuchtet grün, danach ist alles wie vorher. Nichts wurde gespeichert.
+3. „Tasten: alle blinkend“ testen: Wie sieht das Blinken aus, mit und ohne „Blinkend, zweite Farbe“? (Steht nicht im Quellcode.)
+4. „Wenn aus“ am Schema umstellen (gedimmt, hell, dunkel), mit „alle aus“ ansehen.
+5. Taste ohne Belegung (z. B. Clear): „Feste Farbe“, speichern; sie leuchtet dauerhaft. Wieder „Aus“.
+6. Encoder Pitch: Aktiv, Inaktiv, Knopf je eigene Farbe, testen: Welcher Teil leuchtet wie? Logo und Scribble 1 ebenso.
+7. „Auf alle Tasten anwenden“, Vorlage speichern, Farben ändern, Vorlage laden. Speichern, Bridge neu starten: Farben bleiben.
+8. Mute testen: Die Stummfarbe erscheint weiter nur, wenn wirklich stumm ist.
+
+### Fader-Latenz
+1. Seite System, „Fader-Latenz messen“: starten, 10 s verschiedene Fader bewegen, „Beenden und anzeigen“. Erwartet: Gesamt bis Wave Link im Median unter 30 ms, auch im Spiel.
+2. Gefühl prüfen: Reagiert Wave Link beim Schieben ohne spürbare Verzögerung? Springt der Pegel, ruckelt der Fader, oder läuft er dir davon? Bewegt sich ein Fader nach dem Loslassen von selbst?
+3. Tasten und Encoder reagieren wie vorher? (Sie werden jetzt auch per Benachrichtigung gelesen.) Im Log steht beim Start „per Treiber-Benachrichtigung“.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

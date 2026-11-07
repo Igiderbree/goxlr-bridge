@@ -282,6 +282,17 @@ Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt s
 - Tasten-LED: stumm = rot, teilweise stumm = orange, überall stumm durch langes Drücken = rot blinkend, sonst aus (gedimmt); `set`/`toggle2`: an, wenn der Wert (bzw. B) erreicht ist.
 
 
+## Farben (`lighting`)
+- `lighting.scheme`: `accent`, `muted`, `mixed`, `neutral` (`#RRGGBB`), `off_style` (`dimmed|bright|dark`).
+- `lighting.elements`: je Taste (Namen wie in `buttons`) sowie `Logo`, `EncoderPitch|Gender|Reverb|Echo`, `Scribble1..4`, alle Felder optional: `on`, `off`, `mixed`, `blink2`, `knob`, `off_style`, `fixed` (`on|off`, nur Tasten ohne Belegung).
+- `lighting.templates`: Name → `{scheme, elements}`, höchstens 50.
+- Am Gerät testen: `POST /api/lighting/test` `{"lighting":…,"state":"auto|on|off|blink","seconds":1..30}`, beenden mit `DELETE`. Speichert nichts, endet von selbst.
+
+## Fader-Latenz (nur lokal)
+- `POST /api/latency` `{"action":"start|stop"}`, `GET /api/latency`: misst mit, während Fader bewegt werden; Abschnitte je Anzahl, Mittel, Median, 95 %, Maximum in ms.
+- `POST /api/latency/run` `{"slot":0..3,"seconds":1..15,"delta":4..30}`: Messfahrt, der Motor bewegt den Fader in kleinen Schritten, der Pegel geht den normalen Weg an Wave Link, danach sind Pegel und Fader wie vorher.
+- `timing.fader_events` (Standard `true`, wirkt nach Neustart): Fader auf Treiber-Benachrichtigung lesen, sonst alle 15 ms abfragen. `timing.send_interval_ms` Standard 16.
+
 ## GoXLR dunkel bei Standby/Shutdown (`display.dark_on_sleep`, `display.dark_on_lock`)
 - `display.dark_on_sleep` (Standard `true`): vor Standby, Ruhezustand, Herunterfahren, Neustart und Abmelden gehen alle LEDs aus (Farbtabelle schwarz, Tasten gedimmt), die Scribbles werden leer, das Ersatzsignal stoppt.
 - `display.dark_on_lock` (Standard `false`): auch bei Bildschirmsperre und Bildschirm aus.

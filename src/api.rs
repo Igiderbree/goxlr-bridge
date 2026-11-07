@@ -243,6 +243,28 @@ async fn power_simulate(State(st): State<Arc<Shared>>, Json(body): Json<Value>) 
     Ok(Json(json!({ "ok": true, "dark": st.power.is_dark() })))
 }
 
+/// "Am Gerät testen" of the colours: `{"lighting":…,"state":"auto|on|off|blink","seconds":10}`.
+async fn lighting_test(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let lighting: crate::model::Lighting = serde_json::from_value(body["lighting"].clone()).map_err(|e| invalid(vec![format!("ungültiges lighting: {e}")]))?;
+    let mut errors = Vec::new();
+    lighting.validate(&mut errors);
+    if !errors.is_empty() {
+        return Err(invalid(errors));
+    }
+    let state: crate::engine::LightState = match body.get("state") {
+        Some(v) => serde_json::from_value(v.clone()).map_err(|_| invalid(vec!["state: auto, on, off oder blink".into()]))?,
+        None => Default::default(),
+    };
+    let seconds = body["seconds"].as_u64().unwrap_or(10).clamp(1, 30);
+    let _ = st.tx.send(Msg::LightTest { lighting: Box::new(lighting), state, seconds });
+    Ok(Json(json!({ "ok": true, "seconds": seconds })))
+}
+
+async fn lighting_test_stop(State(st): State<Arc<Shared>>) -> Json<Value> {
+    let _ = st.tx.send(Msg::LightTestStop);
+    Json(json!({ "ok": true }))
+}
+
 async fn latency_get() -> Json<Value> {
     Json(crate::latency::report())
 }
@@ -526,6 +548,7 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/actions", get(actions).post(post_action))
         .route("/api/target/state", post(target_state))
         .route("/api/power/simulate", post(power_simulate))
+        .route("/api/lighting/test", post(lighting_test).delete(lighting_test_stop))
         .route("/api/latency", get(latency_get).post(latency_post))
         .route("/api/latency/run", post(latency_run))
         .route("/api/backups", get(backups))

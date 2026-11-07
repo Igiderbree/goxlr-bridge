@@ -5,6 +5,7 @@ import { ErrorList, LocalOnly, Lock, Status, ViewOnlyNotice } from './components
 import { isNetSession, isViewer, routeAllowed, visibleRoutes } from './access';
 import { discardDraft, dismissExternalChange, dismissNotice, isDirty, loadConfig, saveDraft, logout, start, useStore } from './store';
 import { ButtonsView } from './views/Buttons';
+import { ColoursView } from './views/Colours';
 import { DeviceView } from './views/Device';
 import { DisplayView } from './views/Display';
 import { GroupsView } from './views/Groups';
@@ -18,6 +19,7 @@ const ROUTES = [
   { id: 'tasten', label: 'Tasten & Encoder', short: 'Tasten', view: ButtonsView },
   { id: 'geraet', label: 'Gerät', short: 'Gerät', view: DeviceView },
   { id: 'licht', label: 'Licht & Anzeige', short: 'Licht', view: DisplayView },
+  { id: 'farben', label: 'Farben', short: 'Farben', view: ColoursView },
   { id: 'streamdeck', label: 'Stream Deck', short: 'Deck', view: StreamDeckView },
   { id: 'system', label: 'System', short: 'System', view: SystemView },
 ] as const;

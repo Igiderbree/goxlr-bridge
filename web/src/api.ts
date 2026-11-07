@@ -1,3 +1,4 @@
+import type { Lighting } from './lighting';
 // Alle Typen und Aufrufe der lokalen API (siehe API.md, api_version 1).
 import { requestHeaders, type NetworkSession, type Session } from './access';
 
@@ -105,6 +106,7 @@ export interface Config {
   };
   display: { brightness: number; scribble: ScribbleMode; fader_led: FaderLed; fader_led_swap: boolean; level_sim?: boolean; dark_on_sleep?: boolean; dark_on_lock?: boolean; dark_faders_down?: boolean };
   led_templates: LedTemplate[];
+  lighting?: Lighting;
   monitoring: {
     /** Name des Mikrofon-Kanals in Wave Link (leer = nicht eingerichtet). */
     mic_channel: string;
@@ -327,6 +329,15 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   return json as T;
 }
 
+export interface LatencyStage { n: number; mean?: number; p50?: number; p95?: number; max?: number }
+export interface LatencyReport {
+  running: boolean;
+  seconds: number | null;
+  samples: number;
+  stages: Record<'detect' | 'read' | 'core' | 'hold' | 'wl_queue' | 'wl_reply' | 'to_wire' | 'to_reply', LatencyStage>;
+  all_reads: LatencyStage;
+}
+
 export const api = {
   version: () => request<VersionInfo>('GET', '/api/version'),
   state: () => request<Snapshot>('GET', '/api/state'),
@@ -345,6 +356,10 @@ export const api = {
   powerSimulate: (event: string) => request<{ ok: boolean; dark: boolean }>('POST', '/api/power/simulate', { event }),
   ledTest: (slot: number, led: FaderLed, sweep: boolean) => request<{ ok: boolean }>('POST', '/api/led/test', { slot, led, sweep }),
   ledTestStop: () => request<{ ok: boolean }>('DELETE', '/api/led/test'),
+  lightingTest: (lighting: Lighting, state: string) => request<{ ok: boolean; seconds: number }>('POST', '/api/lighting/test', { lighting, state, seconds: 10 }),
+  lightingTestStop: () => request<{ ok: boolean }>('DELETE', '/api/lighting/test'),
+  latencyGet: () => request<LatencyReport>('GET', '/api/latency'),
+  latencyAction: (action: 'start' | 'stop') => request<LatencyReport>('POST', '/api/latency', { action }),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),
   session: () => request<Session>('GET', '/api/session'),
   login: (password: string) => request<{ ok: boolean; role: Role; csrf: string }>('POST', '/api/login', { password }),

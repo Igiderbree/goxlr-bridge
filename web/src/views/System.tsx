@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type SystemInfo, type VersionInfo } from '../api';
+import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type LatencyReport, type SystemInfo, type VersionInfo } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, PageHeader } from '../components/ui';
 import { NetworkSection } from './Network';
@@ -41,6 +41,46 @@ function Logs() {
           </div>
         ))}
       </div>
+    </section>
+  );
+}
+
+const LATENCY_ROWS: [keyof LatencyReport['stages'], string][] = [
+  ['detect', 'Treiber meldet bis Wert gelesen'],
+  ['read', 'davon Anfrage ans Gerät'],
+  ['core', 'in den Kern'],
+  ['hold', 'Warten auf den Sendetakt'],
+  ['wl_queue', 'bis zum Schreiben an Wave Link'],
+  ['to_wire', 'Gesamt bis an Wave Link geschrieben'],
+  ['wl_reply', 'Antwort von Wave Link'],
+  ['to_reply', 'Gesamt bis Wave Link geantwortet hat'],
+];
+
+/** Fader-Latenz: bewegt man den Fader von Hand, misst die Bridge den Weg bis Wave Link. Schreibt nichts. */
+function LatencySection() {
+  const [r, setR] = useState<LatencyReport | null>(null);
+  async function act(f: () => Promise<LatencyReport>) {
+    try { setR(await f()); } catch (e) { notify(errorLines(e)[0] ?? 'Fehler'); }
+  }
+  return (
+    <section class="panel">
+      <h2>Fader-Latenz messen</h2>
+      <p class="hint">Starten, einige Sekunden Fader bewegen, Ergebnis ansehen. Es wird nur mitgemessen, nichts verändert.</p>
+      <div class="row">
+        <button type="button" onClick={() => void act(() => api.latencyAction('start'))}>Messung starten</button>
+        <button type="button" onClick={() => void act(() => api.latencyAction('stop'))}>Beenden und anzeigen</button>
+        <button type="button" onClick={() => void act(() => api.latencyGet())}>Zwischenstand</button>
+      </div>
+      {r && (
+        <table class="table" style={{ marginTop: '12px' }}>
+          <thead><tr><th>Abschnitt ({r.samples} Proben)</th><th>Median ms</th><th>95 % ms</th><th>Max ms</th></tr></thead>
+          <tbody>
+            {LATENCY_ROWS.map(([k, label]) => (
+              <tr key={k}><td>{label}</td><td>{r.stages[k].p50 ?? '-'}</td><td>{r.stages[k].p95 ?? '-'}</td><td>{r.stages[k].max ?? '-'}</td></tr>
+            ))}
+          </tbody>
+        </table>
+      )}
     </section>
   );
 }
@@ -155,6 +195,7 @@ export function SystemView() {
         )}
       </section>
       <Logs />
+      <LatencySection />
     </>
   );
 }

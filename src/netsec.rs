@@ -49,7 +49,7 @@ pub fn classify(method: &str, path: &str) -> Need {
         (true, "/api/state" | "/api/matrix" | "/api/groups" | "/api/actions" | "/api/logs" | "/api/version" | "/api/config" | "/api/belegung" | "/api/ws") => Need::View,
         (true, "/api/config/export") => Need::Admin,
         (false, "/api/actions") => Need::Admin,
-        (false, "/api/led/test") => Need::Admin,
+        (false, "/api/led/test" | "/api/lighting/test") => Need::Admin,
         _ if !get && matches!(method, "PUT" | "POST" | "DELETE") && matches!(path, "/api/config" | "/api/device/apply") => Need::Admin,
         _ => Need::LocalOnly,
     }

@@ -33,6 +33,7 @@ const BUTTON_STARTS: [(&str, usize); 24] = [
 const SCRIBBLE_STARTS: [usize; 4] = [0, 2, 4, 6];
 const FADE_METER_STARTS: [usize; 4] = [20, 34, 48, 62];
 const ENCODER_STARTS: [usize; 4] = [89, 92, 95, 98]; // 3 colours each
+const ENCODER_LIGHTS: [&str; 4] = ["EncoderPitch", "EncoderGender", "EncoderReverb", "EncoderEcho"];
 const LOGO: usize = 10;
 const INTERNAL_LIGHT: usize = 8;
 
@@ -58,16 +59,26 @@ fn put(map: &mut [u8], entry: usize, rgb: [u8; 3]) {
 /// Colour map for the given lighting plan (states: see `states_in_bit_order`).
 pub fn build(slots: &[SlotView], leds: &[LedView], brightness: u8) -> Result<[u8; COLOUR_MAP_LEN]> {
     let mut map = [0u8; COLOUR_MAP_LEN];
-    let accent = scale(parse_colour("#4C8DFF")?, brightness);
-    put(&mut map, LOGO, accent);
-    put(&mut map, INTERNAL_LIGHT, accent);
-    for start in ENCODER_STARTS {
-        for i in 0..3 {
-            put(&mut map, start + i, accent);
-        }
+    let view = |name: &str| leds.iter().find(|l| l.button == name);
+    let colour = |s: &str| -> Result<[u8; 3]> { Ok(scale(parse_colour(s)?, brightness)) };
+    let optional = |s: &Option<String>, fallback: [u8; 3]| -> Result<[u8; 3]> { s.as_deref().map_or(Ok(fallback), |v| colour(v)) };
+    let accent = colour("#4C8DFF")?;
+    let logo = view("Logo").map_or(Ok(accent), |l| colour(&l.colour))?;
+    put(&mut map, LOGO, logo);
+    put(&mut map, INTERNAL_LIGHT, logo); // both come from one colour in the reference (daemon/src/profile.rs:2913-2914)
+    for (start, name) in ENCODER_STARTS.into_iter().zip(ENCODER_LIGHTS) {
+        // reference order (usb/src/colouring.rs:179-226): colour 0 "inactive" at +1, colour 1 "active" at +0, knob at +2
+        let (active, inactive, knob) = match view(name) {
+            Some(l) => (colour(&l.colour)?, optional(&l.colour2, accent)?, optional(&l.colour3, accent)?),
+            None => (accent, accent, accent),
+        };
+        put(&mut map, start, active);
+        put(&mut map, start + 1, inactive);
+        put(&mut map, start + 2, knob);
     }
     for (i, s) in slots.iter().enumerate().take(4) {
         let c = scale(parse_colour(s.color.as_deref().unwrap_or("#2EBD59"))?, brightness);
+        let c = view(&format!("Scribble{}", i + 1)).map_or(Ok(c), |l| colour(&l.colour))?;
         put(&mut map, SCRIBBLE_STARTS[i], c);
         // like the reference, only the first two entries of a fader's block are written; the other
         // twelve stay at zero. Observed on the device (fw 1.4.3): entry +0 is the TOP of the bar,
@@ -79,7 +90,7 @@ pub fn build(slots: &[SlotView], leds: &[LedView], brightness: u8) -> Result<[u8
         let Some(led) = leds.iter().find(|l| l.button == *name) else { continue };
         let c = scale(parse_colour(&led.colour)?, brightness);
         put(&mut map, *start, c);
-        put(&mut map, start + 1, [0, 0, 0]);
+        put(&mut map, start + 1, optional(&led.colour2, [0, 0, 0])?);
     }
     Ok(map)
 }
@@ -303,7 +314,7 @@ mod tests {
     #[test]
     fn map_layout_and_byte_order() {
         let slots: Vec<SlotView> = (0..4).map(|i| view(i, "#102030")).collect();
-        let leds = vec![LedView { button: "Fader1Mute".into(), on: true, colour: "#FF0000".into(), blink: false }];
+        let leds = vec![LedView { button: "Fader1Mute".into(), on: true, colour: "#FF0000".into(), ..Default::default() }];
         let map = build(&slots, &leds, 100).unwrap();
         // Fader1Mute starts at entry 12: colour 1 = blue, green, red, 0
         assert_eq!(&map[48..52], &[0x00, 0x00, 0xFF, 0x00]);
@@ -312,7 +323,7 @@ mod tests {
         assert_eq!(&map[0..4], &[0x30, 0x20, 0x10, 0x00]);
         assert_eq!(COLOUR_MAP_LEN, 520);
         // highest used byte: MicrophoneMute colour 2 ends at 519
-        let map = build(&slots, &[LedView { button: "MicrophoneMute".into(), on: false, colour: "#FFFFFF".into(), blink: false }], 100).unwrap();
+        let map = build(&slots, &[LedView { button: "MicrophoneMute".into(), on: false, colour: "#FFFFFF".into(), ..Default::default() }], 100).unwrap();
         assert_eq!(&map[512..516], &[255, 255, 255, 0]);
     }
 
@@ -326,8 +337,8 @@ mod tests {
     #[test]
     fn state_array_is_in_bit_order() {
         let leds = vec![
-            LedView { button: "Bleep".into(), on: true, colour: "#000000".into(), blink: false },
-            LedView { button: "EffectSelect1".into(), on: true, colour: "#000000".into(), blink: true },
+            LedView { button: "Bleep".into(), on: true, colour: "#000000".into(), ..Default::default() },
+            LedView { button: "EffectSelect1".into(), on: true, colour: "#000000".into(), blink: true, ..Default::default() },
         ];
         let s = states_in_bit_order(&leds);
         assert_eq!(s[22], STATE_COLOUR1); // Bleep = bit 22
@@ -347,5 +358,36 @@ mod tests {
         let inv = render_scribble("", "Musik", "", true);
         let lit: u32 = inv.iter().map(|b| b.count_ones()).sum();
         assert!(lit > 5000, "inverted strip is mostly lit, got {lit}");
+    }
+
+    #[test]
+    fn extras_and_second_colours_land_where_the_reference_has_them() {
+        let lv = |button: &str, colour: &str, c2: Option<&str>, c3: Option<&str>| LedView {
+            button: button.into(),
+            colour: colour.into(),
+            colour2: c2.map(str::to_owned),
+            colour3: c3.map(str::to_owned),
+            ..Default::default()
+        };
+        let leds = vec![
+            lv("Logo", "#010203", None, None),
+            lv("EncoderGender", "#100000", Some("#200000"), Some("#300000")),
+            lv("Scribble2", "#000040", None, None),
+            lv("Bleep", "#000050", Some("#000060"), None),
+        ];
+        let map = build(&[], &leds, 100).unwrap();
+        let at = |entry: usize| &map[entry * 4..entry * 4 + 4];
+        // byte order blue, green, red, 0
+        assert_eq!(at(10), &[3, 2, 1, 0], "logo");
+        assert_eq!(at(8), &[3, 2, 1, 0], "internal light follows the logo");
+        assert_eq!(at(92), &[0, 0, 0x10, 0], "gender: active at +0");
+        assert_eq!(at(93), &[0, 0, 0x20, 0], "gender: inactive at +1");
+        assert_eq!(at(94), &[0, 0, 0x30, 0], "gender: knob at +2");
+        assert_eq!(at(89), &[0xFF, 0x8D, 0x4C, 0], "pitch has no override: accent");
+        assert_eq!(at(126), &[0x50, 0, 0, 0], "bleep: colour 1");
+        assert_eq!(at(127), &[0x60, 0, 0, 0], "bleep: colour 2");
+        let map = build(&(0..4).map(|i| view(i, "#00FF00")).collect::<Vec<_>>(), &leds, 100).unwrap();
+        assert_eq!(&map[2 * 4..2 * 4 + 4], &[0x40, 0, 0, 0], "scribble 2 overridden");
+        assert_eq!(&map[4 * 4..4 * 4 + 4], &[0, 0xFF, 0, 0], "scribble 3 keeps the slot colour");
     }
 }

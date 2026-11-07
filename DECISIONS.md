@@ -258,3 +258,19 @@ Der Gerätetest-Befehl: `POST /api/led/test` (12 s, optional mit Motorfahrt).
 - Dial: Drehen = relativ je Rastung (Schritt in %), Drücken = stumm umschalten.
 - Vorlage „Mikrofon stumm“ setzt Zeile = Mikrofon-Kanal der Bridge, umschalten, langes Drücken = überall stumm.
 - Nicht gedoppelt: einzelne Kanal-/Mix-Regler, Gerätewahl, Effekte usw. bleiben beim offiziellen Wave-Link-Plugin.
+
+
+## D34 Farben aller Tasten und Leuchtelemente
+
+Quelle: goxlr-utility, Commit `49ab4e4` (Pfade relativ zum Repository).
+
+- **Was die Farbkarte kennt** (`usb/src/colouring.rs:9-62`, Anzahl `:65-77`, Lage `:122-164`): 24 Tasten mit je 2 Farben, 4 Fader-Leisten (2), 4 Scribbles (1), 4 Encoder (3, Reihenfolge aktiv +0, inaktiv +1, Knopf +2; `:179-226`, Bedeutung `client/src/cli.rs:613-620`), Logo „Accent“ und Innenbeleuchtung aus einer Farbe (`daemon/src/profile.rs:2913-2914`). „Global“ gibt es am Gerät nicht, es ist im Utility nur eine Hülle für alle Farben (`daemon/src/profile.rs:658-660`, `1933-1936`). Die Bridge bildet das als Farbschema ab.
+- **Zustände einer Taste** (`usb/src/buttonstate.rs:6-12`): Farbe 1, Farbe 2, Farbe 1 gedimmt, Farbe 2 gedimmt, blinkend. Aus-Stile im Utility: gedimmt, Farbe 2, Farbe 2 gedimmt (`types/src/lib.rs:499-503`).
+- **Bedienung statt Geräte-Zustände:** Einstellbar sind Farbe „an“, Farbe „aus“, Aus-Stil (gedimmt, hell, dunkel), „teilweise“ und die zweite Blinkfarbe. Die Bridge schreibt wie bisher die jeweils aktuelle Farbe auf Farbe 1 und nutzt nur die am Gerät schon bewährten Zustände Farbe 1, Farbe 1 gedimmt und blinkend. Der Zustand „Farbe 2 gedimmt“ wäre sparsamer (kein Schreiben der Farbkarte beim Umschalten), ist am Gerät aber ungeprüft; das Aussehen deiner Tasten soll sich nicht ändern.
+- **Vorgaben:** Element schlägt Belegung schlägt Schema; das Schema ist mit den bisherigen Farben vorbelegt, ohne Einstellung ändert sich also nichts. Gruppen- und Slotfarben bleiben Standard ihrer Tasten.
+- **Funktion und Farbe getrennt:** Wann eine Taste an ist, entscheidet ihre Belegung (`Engine::leds`); die Einstellungen ändern nur Farben. Tasten ohne Belegung: dunkel oder feste Farbe.
+- **Fader-Leisten** bleiben im Designer unter „Licht & Anzeige“ (je Slot, Gruppe, global, mit Live-Quelle); das Schema verlinkt dorthin, damit es keine zweite Stelle dafür gibt.
+- **Gerätetest:** `POST /api/lighting/test` zeigt den Entwurf höchstens 30 s, optional mit erzwungenem Zustand aller Tasten (an, aus, blinkend), speichert nichts und endet von selbst.
+- **Nicht aus dem Quellcode ableitbar:** wie das Blinken mit zwei Farben am Gerät aussieht und welcher Teil des Encoder-Rings bei Stellung 0 „aktiv“ zeigt. Am Gerät prüfen.
+- **Vorschau:** rechnet im Browser nach denselben Regeln (`web/src/lighting.ts`, getestet). Die Leuchtstärke „gedimmt“ ist dort nur angenähert.
+

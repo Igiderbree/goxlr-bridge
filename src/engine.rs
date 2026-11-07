@@ -5,7 +5,7 @@
 //! behaviour unit-testable with plain data (the "mocks" are the events and the effects).
 
 use crate::faderled::{self, FaderLedView};
-use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, MeterTune, ModeArg, MonitorMode, MuteMode, Phase, Slot, Source, Target, TargetOp, TargetSel, SLOTS};
+use crate::model::{Action, Config, DeviceConfig, FaderLed, FaderStyle, Group, LedMode, LedSource, LightElement, Lighting, MeterTune, ModeArg, MonitorMode, MuteMode, OffStyle, Phase, Slot, Source, Target, TargetOp, TargetSel, SLOTS};
 use crate::targets::{self, MuteState, Resolved};
 use serde::Serialize;
 use std::{
@@ -235,12 +235,37 @@ pub struct SlotView {
 
 /// Lighting of one controller button: `colour` is `#RRGGBB`; `on` = bright, otherwise dimmed;
 /// `blink` = the device's flashing state ("muted everywhere" by a long press, DECISIONS D31).
-#[derive(Debug, Clone, PartialEq, Serialize)]
+///
+/// Besides the buttons the list carries `Logo`, `Encoder*` and `Scribble*`, see `led::build`:
+/// `colour2` is the second colour of a button (flashing) or an encoder's inactive part, `colour3`
+/// an encoder's knob.
+#[derive(Debug, Clone, PartialEq, Serialize, Default)]
 pub struct LedView {
     pub button: String,
     pub on: bool,
     pub colour: String,
     pub blink: bool,
+    pub colour2: Option<String>,
+    pub colour3: Option<String>,
+}
+
+/// "Am Gerät testen": which state the buttons show during a colour test.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LightState {
+    /// What they really are.
+    #[default]
+    Auto,
+    On,
+    Off,
+    Blink,
+}
+
+/// A colour test: these colours until `until`, nothing is saved.
+struct LightTest {
+    lighting: Lighting,
+    state: LightState,
+    until: Instant,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -418,6 +443,7 @@ pub struct Engine {
     tgt_all: BTreeSet<String>,
     /// A `target` action muted the Direct Monitoring signal (so only it un-mutes it again).
     tgt_dm: bool,
+    light_test: Option<LightTest>,
     /// What the GoXLR's Mic channel was last told; None after a (re)connect or reset.
     device_mic_muted: Option<bool>,
     /// Latency measurement: this slot's motor travel counts as a hand; the level to restore.
@@ -570,6 +596,7 @@ impl Engine {
             tgt_press: HashMap::new(),
             tgt_all: BTreeSet::new(),
             tgt_dm: false,
+            light_test: None,
             device_mic_muted: None,
             latency_slot: None,
         }
@@ -642,54 +669,121 @@ impl Engine {
     }
 
     /// Lighting plan for all 24 buttons, derived from their bindings and the current state.
+    fn lighting(&self) -> &Lighting {
+        self.light_test.as_ref().map_or(&self.cfg.lighting, |t| &t.lighting)
+    }
+
+    /// Lighting of all buttons and the other elements. The function of a button decides the state
+    /// and its usual colours; the scheme and the element's overrides only change the colours.
     fn leds(&self, views: &[SlotView]) -> Vec<LedView> {
-        const ACCENT: &str = "#4C8DFF";
-        const MUTED: &str = "#FF3B30";
-        const NEUTRAL: &str = "#8A8F98";
+        let light = self.lighting();
+        let scheme = &light.scheme;
+        let forced = self.light_test.as_ref().map_or(LightState::Auto, |t| t.state);
         let slot_colour = |i: usize| views.get(i).and_then(|v| v.color.clone()).unwrap_or_else(|| "#2EBD59".into());
-        crate::model::BUTTON_NAMES
+        let mut out: Vec<LedView> = crate::model::BUTTON_NAMES
             .iter()
             .map(|name| {
-                let (on, colour) = match self.cfg.buttons.get(*name) {
+                let el = light.elements.get(*name);
+                let action = self.cfg.buttons.get(*name);
+                // (active, partly, colour when active, colour when not)
+                let (active, mixed, on, off) = match action {
                     Some(Action::GroupSelect { id }) => {
-                        let g = self.cfg.group(id);
-                        (self.cfg.active_group.as_deref() == Some(id.as_str()), g.and_then(|g| g.color.clone()).unwrap_or_else(|| ACCENT.into()))
+                        let c = self.cfg.group(id).and_then(|g| g.color.clone()).unwrap_or_else(|| scheme.accent.clone());
+                        (self.cfg.active_group.as_deref() == Some(id.as_str()), false, c.clone(), c)
                     }
                     Some(Action::SlotMuteToggle { slot } | Action::SlotMuteSet { slot, .. }) => {
                         let i = *slot as usize;
                         match views.get(i) {
-                            Some(v) if v.muted => (true, MUTED.to_string()),
-                            Some(_) => (false, slot_colour(i)),
-                            None => (false, NEUTRAL.into()),
+                            Some(v) => (v.muted, false, scheme.muted.clone(), slot_colour(i)),
+                            None => (false, false, scheme.muted.clone(), scheme.neutral.clone()),
                         }
                     }
                     Some(Action::Target { target, op, .. }) => match targets::resolve(target, &self.matrix) {
-                        Err(_) => (false, NEUTRAL.into()),
+                        Err(_) => (false, false, scheme.neutral.clone(), scheme.neutral.clone()),
                         Ok(r) => match op {
-                            TargetOp::Mute { .. } => match self.t_state(&r) {
-                                _ if r.channels().iter().any(|c| self.t_all(c)) => (true, MUTED.into()),
-                                MuteState::Muted => (true, MUTED.into()),
-                                MuteState::Mixed => (true, MIXED_COLOUR.into()),
-                                MuteState::Unmuted => (false, ACCENT.into()),
-                            },
-                            TargetOp::Set { value } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - value).abs() < 0.02), ACCENT.into()),
-                            TargetOp::Toggle2 { b, .. } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - b).abs() < 0.02), ACCENT.into()),
-                            TargetOp::Step { .. } => (false, ACCENT.into()),
+                            TargetOp::Mute { .. } => {
+                                let all = r.channels().iter().any(|c| self.t_all(c));
+                                match self.t_state(&r) {
+                                    _ if all => (true, false, scheme.muted.clone(), scheme.accent.clone()),
+                                    MuteState::Muted => (true, false, scheme.muted.clone(), scheme.accent.clone()),
+                                    MuteState::Mixed => (true, true, scheme.muted.clone(), scheme.accent.clone()),
+                                    MuteState::Unmuted => (false, false, scheme.muted.clone(), scheme.accent.clone()),
+                                }
+                            }
+                            TargetOp::Set { value } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - value).abs() < 0.02), false, scheme.accent.clone(), scheme.accent.clone()),
+                            TargetOp::Toggle2 { b, .. } => (targets::level(&r, &self.matrix).is_some_and(|l| (l - b).abs() < 0.02), false, scheme.accent.clone(), scheme.accent.clone()),
+                            TargetOp::Step { .. } => (false, false, scheme.accent.clone(), scheme.accent.clone()),
                         },
                     },
-                    Some(Action::Noop) | None => (false, "#000000".into()),
-                    Some(_) => (false, NEUTRAL.into()),
+                    // no function: dark, unless the element is given a fixed colour
+                    Some(Action::Noop) | None => {
+                        let fixed = el.and_then(|e| e.on.clone().filter(|_| e.fixed != Some(crate::model::FixedLight::Off)));
+                        return match fixed {
+                            Some(colour) => LedView { button: (*name).to_string(), on: true, colour, ..Default::default() },
+                            None => LedView { button: (*name).to_string(), colour: "#000000".into(), ..Default::default() },
+                        };
+                    }
+                    Some(_) => (false, false, scheme.neutral.clone(), scheme.neutral.clone()),
                 };
-                let blink = match self.cfg.buttons.get(*name) {
+                let long_all = match action {
                     Some(Action::SlotMuteToggle { slot }) => self.target(*slot as usize).is_some_and(|t| self.slot_all(&t)),
                     Some(Action::Target { target, op: TargetOp::Mute { .. }, .. }) => {
                         targets::resolve(target, &self.matrix).is_ok_and(|r| r.channels().iter().any(|c| self.t_all(c)))
                     }
                     _ => false,
                 };
-                LedView { button: (*name).to_string(), on, colour, blink }
+                let field = |f: fn(&LightElement) -> &Option<String>| el.and_then(|e| f(e).clone());
+                let on = if mixed { field(|e| &e.mixed).unwrap_or_else(|| scheme.mixed.clone()) } else { field(|e| &e.on).unwrap_or(on) };
+                let off = field(|e| &e.off).unwrap_or(off);
+                let (active, blink) = match forced {
+                    LightState::Auto => (active, long_all),
+                    LightState::On => (true, false),
+                    LightState::Off => (false, false),
+                    LightState::Blink => (true, true),
+                };
+                let (bright, colour) = if active {
+                    (true, on)
+                } else {
+                    match el.and_then(|e| e.off_style).unwrap_or(scheme.off_style) {
+                        OffStyle::Dimmed => (false, off),
+                        OffStyle::Bright => (true, off),
+                        OffStyle::Dark => (false, "#000000".to_string()),
+                    }
+                };
+                LedView { button: (*name).to_string(), on: bright, colour, blink, colour2: if blink { field(|e| &e.blink2) } else { None }, colour3: None }
             })
-            .collect()
+            .collect();
+        let el = |n: &str| light.elements.get(n);
+        out.push(LedView { button: "Logo".into(), on: true, colour: el("Logo").and_then(|e| e.on.clone()).unwrap_or_else(|| scheme.accent.clone()), ..Default::default() });
+        for n in ["EncoderPitch", "EncoderGender", "EncoderReverb", "EncoderEcho"] {
+            let e = el(n);
+            let pick = |f: fn(&LightElement) -> &Option<String>| e.and_then(|x| f(x).clone()).unwrap_or_else(|| scheme.accent.clone());
+            out.push(LedView { button: n.into(), on: true, colour: pick(|x| &x.on), colour2: Some(pick(|x| &x.off)), colour3: Some(pick(|x| &x.knob)), ..Default::default() });
+        }
+        for n in ["Scribble1", "Scribble2", "Scribble3", "Scribble4"] {
+            if let Some(colour) = el(n).and_then(|e| e.on.clone()) {
+                out.push(LedView { button: n.into(), on: true, colour, ..Default::default() });
+            }
+        }
+        out
+    }
+
+    /// "Am Gerät testen": shows `lighting` for `seconds`, then the saved colours again.
+    pub fn light_test(&mut self, lighting: Lighting, state: LightState, seconds: u64, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        self.light_test = Some(LightTest { lighting, state, until: now + Duration::from_secs(seconds) });
+        let mut fx = Vec::new();
+        self.refresh_display(&mut fx);
+        fx
+    }
+
+    pub fn light_test_stop(&mut self, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        if self.light_test.take().is_some() {
+            self.refresh_display(&mut fx);
+        }
+        fx
     }
 
     /// LED setting of a slot: a running test, then slot, then group, then the global default.
@@ -944,6 +1038,10 @@ impl Engine {
         self.refresh_levelsim(&mut fx); // the short silence after a source change ends by time
         self.target_tick(now, &mut fx);
         self.device_mute_tick(&mut fx);
+        if self.light_test.as_ref().is_some_and(|t| now >= t.until) {
+            self.light_test = None;
+            self.refresh_display(&mut fx);
+        }
         self.mon_tick(now, &mut fx);
         self.led_test_tick(now, &mut fx);
         if self.display_pending {
@@ -2934,6 +3032,93 @@ mod tests {
         let mut fx = e.tick(t0 + ms(200) + LONG_PRESS + ms(10));
         fx.extend(e.tick(t0 + ms(200) + LONG_PRESS + ms(20)));
         assert_eq!(device_mutes(&fx), vec![true], "the long press mutes the master");
+    }
+
+    fn led(e: &Engine, name: &str) -> LedView {
+        e.leds(&e.views()).into_iter().find(|l| l.button == name).unwrap()
+    }
+
+    #[test]
+    fn colours_without_settings_are_the_old_ones() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), Action::SlotMuteToggle { slot: 0 });
+        });
+        let l = led(&e, "Bleep");
+        assert!(!l.on && !l.blink);
+        assert_eq!(l.colour2, None, "colour 2 stays black");
+        assert_eq!(led(&e, "SamplerClear").colour, "#000000", "no function: dark");
+        assert_eq!(led(&e, "Logo").colour, "#4C8DFF");
+        assert!(!e.leds(&e.views()).iter().any(|l| l.button.starts_with("Scribble")), "scribbles keep the slot colour");
+    }
+
+    #[test]
+    fn an_element_changes_the_colour_and_keeps_the_function_of_the_state() {
+        let (mut e, t0) = engine();
+        let elements = |c: &mut Config| {
+            c.buttons.insert("Bleep".into(), Action::Target { target: cell("Chat", "Stream"), op: mute(MuteMode::Toggle), phase: Phase::Tap, long_press_all: true, direct_monitor: None });
+            c.lighting.elements.insert("Bleep".into(), LightElement { on: Some("#112233".into()), off: Some("#445566".into()), blink2: Some("#778899".into()), ..Default::default() });
+        };
+        with_cfg(&mut e, t0 + ms(1), elements);
+        let l = led(&e, "Bleep");
+        assert_eq!((l.on, l.colour.as_str()), (false, "#445566"), "not muted: own off colour, dimmed");
+        press(&mut e, "Bleep", true, t0 + ms(10));
+        press(&mut e, "Bleep", false, t0 + ms(100));
+        let l = led(&e, "Bleep");
+        assert_eq!((l.on, l.colour.as_str(), l.blink), (true, "#112233", false), "the mute still decides");
+        press(&mut e, "Bleep", true, t0 + ms(200));
+        e.tick(t0 + ms(200) + LONG_PRESS + ms(10));
+        let l = led(&e, "Bleep");
+        assert!(l.blink);
+        assert_eq!(l.colour2.as_deref(), Some("#778899"));
+    }
+
+    #[test]
+    fn scheme_and_off_style_apply_and_an_element_wins() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), Action::ConfigReload);
+            c.buttons.insert("SamplerClear".into(), Action::ConfigReload);
+            c.lighting.scheme.neutral = "#010101".into();
+            c.lighting.scheme.off_style = OffStyle::Bright;
+            c.lighting.elements.insert("SamplerClear".into(), LightElement { off_style: Some(OffStyle::Dark), ..Default::default() });
+        });
+        let l = led(&e, "Bleep");
+        assert_eq!((l.on, l.colour.as_str()), (true, "#010101"));
+        let l = led(&e, "SamplerClear");
+        assert_eq!((l.on, l.colour.as_str()), (false, "#000000"));
+    }
+
+    #[test]
+    fn a_button_without_a_function_can_be_static_or_off() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.lighting.elements.insert("SamplerClear".into(), LightElement { on: Some("#ABCDEF".into()), ..Default::default() });
+            c.lighting.elements.insert("Bleep".into(), LightElement { on: Some("#ABCDEF".into()), fixed: Some(crate::model::FixedLight::Off), ..Default::default() });
+            c.buttons.remove("Bleep");
+        });
+        let l = led(&e, "SamplerClear");
+        assert_eq!((l.on, l.colour.as_str()), (true, "#ABCDEF"));
+        assert_eq!(led(&e, "Bleep").colour, "#000000");
+    }
+
+    #[test]
+    fn a_colour_test_forces_the_state_ends_by_itself_and_saves_nothing() {
+        let (mut e, t0) = engine();
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), Action::SlotMuteToggle { slot: 0 });
+        });
+        let saved = e.config().clone();
+        let mut l = Lighting::default();
+        l.elements.insert("Bleep".into(), LightElement { on: Some("#00FF00".into()), blink2: Some("#0000FF".into()), ..Default::default() });
+        let fx = e.light_test(l, LightState::Blink, 10, t0 + ms(10));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Controller(ControllerCmd::SetSlots { .. }))));
+        let v = led(&e, "Bleep");
+        assert!(v.blink && v.colour == "#00FF00" && v.colour2.as_deref() == Some("#0000FF"));
+        assert_eq!(e.config(), &saved);
+        assert!(!e.tick(t0 + ms(10_000)).iter().any(|f| matches!(f, Effect::Controller(ControllerCmd::SetSlots { .. }))));
+        assert!(e.tick(t0 + ms(10_011)).iter().any(|f| matches!(f, Effect::Controller(ControllerCmd::SetSlots { .. }))), "back by itself");
+        assert!(!led(&e, "Bleep").blink);
     }
 
     #[test]

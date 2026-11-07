@@ -749,6 +749,8 @@ pub struct Config {
     pub monitoring: MonitoringConfig,
     pub network: NetworkConfig,
     pub led_templates: Vec<LedTemplate>,
+    /// Colours of buttons, encoders, scribble backlights and logo (DECISIONS D34).
+    pub lighting: Lighting,
     /// Internal: default groups were filled from the Wave Link matrix once.
     pub autofill_done: bool,
     /// Internal: monitoring channel/mix names were preset from the matrix once.
@@ -781,6 +783,7 @@ impl Default for Config {
             monitoring: MonitoringConfig::default(),
             network: NetworkConfig::default(),
             led_templates: Vec::new(),
+            lighting: Lighting::default(),
             autofill_done: false,
             monitoring_autofilled: false,
         }
@@ -919,6 +922,7 @@ impl Config {
             }
         }
         let mut tids = BTreeSet::new();
+        self.lighting.validate(&mut e);
         if self.led_templates.len() > 50 {
             e.push("led_templates: höchstens 50 Vorlagen".into());
         }
@@ -943,6 +947,133 @@ impl Config {
 
     pub fn group(&self, id: &str) -> Option<&Group> {
         self.groups.iter().find(|g| g.id == id)
+    }
+}
+
+// ------------------------------------------------------------ lighting
+
+/// What a button shows while it is not active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum OffStyle {
+    /// The off colour, dimmed by the device.
+    #[default]
+    Dimmed,
+    /// The off colour at full brightness.
+    Bright,
+    /// Nothing.
+    Dark,
+}
+
+/// A button without a function: dark or a fixed colour.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FixedLight {
+    Off,
+    On,
+}
+
+/// Overrides of one element; everything left out comes from the function and the scheme.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LightElement {
+    /// Active (muted, group selected, value reached); encoder: active part; scribble, logo: the colour.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// Not active; encoder: inactive part.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off: Option<String>,
+    /// Partly muted.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mixed: Option<String>,
+    /// Second colour while flashing.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blink2: Option<String>,
+    /// Encoder: the knob.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub knob: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub off_style: Option<OffStyle>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<FixedLight>,
+}
+
+/// Global colours. The defaults are the colours the bridge always used.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LightScheme {
+    /// Logo, encoders, active buttons without a colour of their own.
+    pub accent: String,
+    pub muted: String,
+    pub mixed: String,
+    /// Buttons with a function that has no state.
+    pub neutral: String,
+    pub off_style: OffStyle,
+}
+
+impl Default for LightScheme {
+    fn default() -> Self {
+        LightScheme { accent: "#4C8DFF".into(), muted: "#FF3B30".into(), mixed: "#FF9F0A".into(), neutral: "#8A8F98".into(), off_style: OffStyle::Dimmed }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct LightTemplate {
+    pub scheme: LightScheme,
+    pub elements: BTreeMap<String, LightElement>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Lighting {
+    pub scheme: LightScheme,
+    pub elements: BTreeMap<String, LightElement>,
+    pub templates: BTreeMap<String, LightTemplate>,
+}
+
+/// Elements of the colour map besides the 24 buttons (fader bars have their own settings).
+pub const LIGHT_EXTRAS: [&str; 9] = ["Logo", "EncoderPitch", "EncoderGender", "EncoderReverb", "EncoderEcho", "Scribble1", "Scribble2", "Scribble3", "Scribble4"];
+
+fn is_hex_colour(s: &str) -> bool {
+    s.len() == 7 && s.starts_with('#') && s[1..].chars().all(|c| c.is_ascii_hexdigit())
+}
+
+fn check_set(ctx: &str, scheme: &LightScheme, elements: &BTreeMap<String, LightElement>, e: &mut Vec<String>) {
+    let mut colour = |what: String, v: &str| {
+        if !is_hex_colour(v) {
+            e.push(format!("{what}: `{v}` ist keine Farbe (#RRGGBB)"));
+        }
+    };
+    for (n, v) in [("accent", &scheme.accent), ("muted", &scheme.muted), ("mixed", &scheme.mixed), ("neutral", &scheme.neutral)] {
+        colour(format!("{ctx}.scheme.{n}"), v);
+    }
+    for (name, el) in elements {
+        for (n, v) in [("on", &el.on), ("off", &el.off), ("mixed", &el.mixed), ("blink2", &el.blink2), ("knob", &el.knob)] {
+            if let Some(v) = v {
+                colour(format!("{ctx}.elements.{name}.{n}"), v);
+            }
+        }
+    }
+    for name in elements.keys() {
+        if !BUTTON_NAMES.contains(&name.as_str()) && !LIGHT_EXTRAS.contains(&name.as_str()) {
+            e.push(format!("{ctx}.elements: unbekanntes Element `{name}`"));
+        }
+    }
+}
+
+impl Lighting {
+    pub fn validate(&self, e: &mut Vec<String>) {
+        check_set("lighting", &self.scheme, &self.elements, e);
+        if self.templates.len() > 50 {
+            e.push("lighting.templates: höchstens 50 Vorlagen".into());
+        }
+        for (name, t) in &self.templates {
+            if name.trim().is_empty() || name.chars().count() > 40 {
+                e.push(format!("lighting.templates: Name `{name}` muss 1 bis 40 Zeichen haben"));
+            }
+            check_set(&format!("lighting.templates[{name}]"), &t.scheme, &t.elements, e);
+        }
     }
 }
 
