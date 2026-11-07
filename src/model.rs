@@ -533,11 +533,14 @@ pub struct MonitoringConfig {
     pub saved_muted: Option<bool>,
     /// Direct mode: the user's own mute of the direct signal (the Wave Link cell is muted by the bridge).
     pub user_mute: bool,
+    /// While the mic is muted everywhere in Wave Link, also mute the Mic channel on the GoXLR, so
+    /// that programs recording the "Chat Mic" device directly hear nothing either.
+    pub device_mute_on_all: bool,
 }
 
 impl Default for MonitoringConfig {
     fn default() -> Self {
-        MonitoringConfig { mic_channel: String::new(), monitor_mix: String::new(), mode: MonitorMode::Wavelink, trim_db: 0.0, curve: Curve::Linear, saved_muted: None, user_mute: false }
+        MonitoringConfig { mic_channel: String::new(), monitor_mix: String::new(), mode: MonitorMode::Wavelink, trim_db: 0.0, curve: Curve::Linear, saved_muted: None, user_mute: false, device_mute_on_all: false }
     }
 }
 

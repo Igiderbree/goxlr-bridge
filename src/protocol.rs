@@ -204,6 +204,8 @@ pub fn routing_tables(outputs: &[Output]) -> ([u8; ROUTING_LEN], [u8; ROUTING_LE
     (l, r)
 }
 
+/// `EffectKey::MicInputMute` of goxlr-utility (`types/src/lib.rs:260`).
+pub const EFFECT_MIC_INPUT_MUTE: u32 = 0x0158;
 pub const MIC_KEY_TYPE: u32 = 0x000;
 pub const MIC_KEY_DYNAMIC_GAIN: u32 = 0x001;
 pub const MIC_KEY_CONDENSER_GAIN: u32 = 0x002;

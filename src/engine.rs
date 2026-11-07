@@ -246,6 +246,8 @@ pub struct LedView {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ControllerCmd {
     MotorFader { slot: usize, value: u8 },
+    /// Mic channel on the GoXLR itself (option `monitoring.device_mute_on_all`).
+    MicDeviceMute(bool),
     SetSlots { slots: Vec<SlotView>, leds: Vec<LedView>, brightness: u8, scribble: String },
     /// Write the device section (mic, routing, volumes, fader assignment) to the controller.
     ApplyDevice(crate::model::DeviceConfig),
@@ -323,6 +325,8 @@ pub struct SlotSnapshot {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MonitoringSnapshot {
+    /// The Mic channel is muted on the GoXLR itself.
+    pub device_muted: bool,
     pub mode: MonitorMode,
     /// Channel and mix names were found in Wave Link.
     pub resolved: bool,
@@ -414,6 +418,8 @@ pub struct Engine {
     tgt_all: BTreeSet<String>,
     /// A `target` action muted the Direct Monitoring signal (so only it un-mutes it again).
     tgt_dm: bool,
+    /// What the GoXLR's Mic channel was last told; None after a (re)connect or reset.
+    device_mic_muted: Option<bool>,
     /// Latency measurement: this slot's motor travel counts as a hand; the level to restore.
     latency_slot: Option<(usize, f32)>,
 }
@@ -564,6 +570,7 @@ impl Engine {
             tgt_press: HashMap::new(),
             tgt_all: BTreeSet::new(),
             tgt_dm: false,
+            device_mic_muted: None,
             latency_slot: None,
         }
     }
@@ -614,7 +621,8 @@ impl Engine {
                 let muted = t
                     .as_ref()
                     .map(|t| if self.is_mon_cell(t) { self.cfg.monitoring.user_mute } else { self.matrix.muted(t).unwrap_or(false) })
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                    || t.as_ref().is_some_and(|t| self.slot_all(t));
                 let value_text = (self.cfg.display.scribble == "value")
                     .then(|| t.as_ref().and_then(|t| self.matrix.level(t)).map(|l| format!("{:.0}%", l * 100.0)))
                     .flatten();
@@ -673,6 +681,7 @@ impl Engine {
                     Some(_) => (false, NEUTRAL.into()),
                 };
                 let blink = match self.cfg.buttons.get(*name) {
+                    Some(Action::SlotMuteToggle { slot }) => self.target(*slot as usize).is_some_and(|t| self.slot_all(&t)),
                     Some(Action::Target { target, op: TargetOp::Mute { .. }, .. }) => {
                         targets::resolve(target, &self.matrix).is_ok_and(|r| r.channels().iter().any(|c| self.t_all(c)))
                     }
@@ -934,6 +943,7 @@ impl Engine {
         let mut fx = Vec::new();
         self.refresh_levelsim(&mut fx); // the short silence after a source change ends by time
         self.target_tick(now, &mut fx);
+        self.device_mute_tick(&mut fx);
         self.mon_tick(now, &mut fx);
         self.led_test_tick(now, &mut fx);
         if self.display_pending {
@@ -967,6 +977,7 @@ impl Engine {
                 self.conn_goxlr = s;
                 if s == ConnState::Connected {
                     self.last_view = None;
+                    self.device_mic_muted = None;
                     self.sync_all(now, true, &mut fx);
                     self.refresh_display(&mut fx);
                 }
@@ -1036,13 +1047,18 @@ impl Engine {
                         Some(Action::Target { target, op, long_press_all, direct_monitor, .. }) => {
                             self.target_action(format!("goxlr:{name}"), target, op, Phase::Down, long_press_all, direct_monitor, now, &mut fx)
                         }
+                        Some(Action::SlotMuteToggle { slot }) => self.slot_mute_down(&name, slot as usize, now, &mut fx),
                         Some(a) => fx.extend(self.action(a, Source::Goxlr, now)),
                         None => {}
                     }
                 } else {
                     self.pressed.remove(&name);
-                    if let Some(Action::Target { target, op, long_press_all, direct_monitor, .. }) = binding {
-                        self.target_action(format!("goxlr:{name}"), target, op, Phase::Up, long_press_all, direct_monitor, now, &mut fx);
+                    match binding {
+                        Some(Action::Target { target, op, long_press_all, direct_monitor, .. }) => {
+                            self.target_action(format!("goxlr:{name}"), target, op, Phase::Up, long_press_all, direct_monitor, now, &mut fx);
+                        }
+                        Some(Action::SlotMuteToggle { .. }) => self.slot_mute_up(&name, now, &mut fx),
+                        _ => {}
                     }
                 }
                 fx.push(Effect::Publish);
@@ -1343,6 +1359,14 @@ impl Engine {
         self.tgt_all.contains(channel) && self.matrix.muted(&Target::Channel { channel: channel.to_string() }) == Some(true)
     }
 
+    /// The channel behind a slot's target is muted "everywhere" by a long press.
+    fn slot_all(&self, t: &Target) -> bool {
+        match t {
+            Target::Cell { channel, .. } | Target::Channel { channel } => self.t_all(channel),
+            Target::Mix { .. } => false,
+        }
+    }
+
     fn t_set_mute(&mut self, t: &Target, muted: bool, now: Instant, fx: &mut Vec<Effect>) {
         if self.is_mon_cell(t) {
             self.mon_set_user_mute(muted, now, fx);
@@ -1407,7 +1431,75 @@ impl Engine {
         self.t_mute(r, whole, dm, muted, now, fx);
     }
 
+    /// Fader mute button pressed: like the Utility it acts on release, a long press mutes the whole
+    /// channel and flashes (DECISIONS D31); the fader stays where it is. The target is taken now,
+    /// a group switch during the press does not change what the button means.
+    fn slot_mute_down(&mut self, name: &str, slot: usize, now: Instant, fx: &mut Vec<Effect>) {
+        let Some(sel) = self.target(slot).and_then(|t| self.sel_of(&t)) else { return };
+        self.target_action(format!("goxlr:{name}"), sel, TargetOp::Mute { mode: MuteMode::Toggle }, Phase::Down, true, None, now, fx);
+    }
+
+    fn slot_mute_up(&mut self, name: &str, now: Instant, fx: &mut Vec<Effect>) {
+        let key = format!("goxlr:{name}");
+        let Some(sel) = self.tgt_press.get(&key).map(|p| p.sel.clone()) else { return };
+        self.target_action(key, sel, TargetOp::Mute { mode: MuteMode::Toggle }, Phase::Up, true, None, now, fx);
+    }
+
+    /// A slot's target by Wave Link names, the form `target` actions work with.
+    fn sel_of(&self, t: &Target) -> Option<TargetSel> {
+        Some(match t {
+            Target::Cell { channel, mix } => TargetSel::Cell { channel: self.matrix.channel_name(channel)?.to_owned(), mix: self.matrix.mix_name(mix)?.to_owned() },
+            Target::Channel { channel } => TargetSel::Row { channel: self.matrix.channel_name(channel)?.to_owned() },
+            Target::Mix { mix } => TargetSel::Column { mix: self.matrix.mix_name(mix)?.to_owned() },
+        })
+    }
+
+    /// The Mic channel on the GoXLR follows the Wave Link master of the mic: of the monitoring
+    /// setting's channel and of whatever channel the cough button mutes. Derived on every tick, so
+    /// the device can never stay muted after the master was lifted from anywhere.
+    fn device_mute_tick(&mut self, fx: &mut Vec<Effect>) {
+        if self.conn_goxlr != ConnState::Connected {
+            return;
+        }
+        let wanted = if !self.cfg.monitoring.device_mute_on_all {
+            false
+        } else if self.conn_wl != ConnState::Connected {
+            match self.device_mic_muted {
+                Some(v) => v, // Wave Link is away: its state is unknown, nothing changes
+                None => false,
+            }
+        } else {
+            self.mic_channels().iter().any(|c| self.matrix.muted(&Target::Channel { channel: c.clone() }) == Some(true))
+        };
+        // connecting writes the configuration, which unmutes: "not muted" needs no command then
+        let current = self.device_mic_muted.unwrap_or(false);
+        self.device_mic_muted = Some(wanted);
+        if wanted != current {
+            fx.push(Effect::Controller(ControllerCmd::MicDeviceMute(wanted)));
+            fx.push(Effect::Log(LogLevel::Info, format!("Mic-Kanal am GoXLR {}", if wanted { "stumm" } else { "wieder frei" })));
+            fx.push(Effect::Publish);
+        }
+    }
+
+    /// Wave Link channels that carry the microphone: the monitoring channel, the cough button's.
+    fn mic_channels(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some(c) = self.matrix.channels.iter().find(|c| c.name.eq_ignore_ascii_case(&self.cfg.monitoring.mic_channel)) {
+            out.push(c.id.clone());
+        }
+        if let Some(Action::Target { target, op: TargetOp::Mute { .. }, .. }) = self.cfg.buttons.get("MicrophoneMute") {
+            if let Ok(r) = targets::resolve(target, &self.matrix) {
+                out.extend(r.channels());
+            }
+        }
+        out
+    }
+
     fn t_long(&mut self, r: &Resolved, dm: Option<bool>, now: Instant, fx: &mut Vec<Effect>) {
+        if r.channels().is_empty() {
+            self.t_mute(r, true, dm, true, now, fx); // a whole mix: "everywhere" is the mix itself
+            return;
+        }
         for c in r.channels() {
             self.t_set_mute(&Target::Channel { channel: c.clone() }, true, now, fx);
             self.tgt_all.insert(c);
@@ -1746,6 +1838,9 @@ impl Engine {
     /// and switch the GoXLR route off, but keep `mode = direct` stored so the next start restores it.
     pub fn shutdown(&mut self) -> Vec<Effect> {
         let mut fx = Vec::new();
+        if self.device_mic_muted.take() == Some(true) {
+            fx.push(Effect::Controller(ControllerCmd::MicDeviceMute(false))); // never leave the mic off without the bridge
+        }
         if self.cfg.monitoring.mode == MonitorMode::Direct {
             let mut restored = "Mic im Monitor-Mix unverändert".to_string();
             if let Some(t) = self.mon_target() {
@@ -1769,6 +1864,7 @@ impl Engine {
             resolved: t.is_some(),
             cell_present: level.is_some(),
             user_mute: self.cfg.monitoring.user_mute,
+            device_muted: self.device_mic_muted == Some(true),
             level,
             volume: if self.cfg.monitoring.mode == MonitorMode::Direct { self.mon_volume() } else { 0 },
             trim_db: self.cfg.monitoring.trim_db,
@@ -2076,12 +2172,13 @@ mod tests {
     fn mute_button_toggles_and_updates_display() {
         let (mut e, t0) = engine();
         let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(10));
+        assert!(!fx.iter().any(|f| matches!(f, Effect::Audio(_))), "the press does nothing yet");
+        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: false }, t0 + ms(20));
         assert!(fx.contains(&Effect::Audio(AudioCmd::SetMuted { target: Target::Cell { channel: "c2".into(), mix: "m1".into() }, muted: true })));
         let view = fx.iter().find_map(|f| if let Effect::Controller(ControllerCmd::SetSlots { slots, .. }) = f { Some(slots.clone()) } else { None }).unwrap();
         assert!(view[1].muted && !view[0].muted);
-        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: false }, t0 + ms(20));
-        assert!(!fx.iter().any(|f| matches!(f, Effect::Audio(_))), "release does nothing");
-        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(30));
+        e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(30));
+        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: false }, t0 + ms(40));
         assert!(fx.contains(&Effect::Audio(AudioCmd::SetMuted { target: Target::Cell { channel: "c2".into(), mix: "m1".into() }, muted: false })));
     }
 
@@ -2733,6 +2830,112 @@ mod tests {
         assert!(!fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::SetLevel { .. }))));
     }
 
+    fn device_mutes(fx: &[Effect]) -> Vec<bool> {
+        fx.iter().filter_map(|f| if let Effect::Controller(ControllerCmd::MicDeviceMute(m)) = f { Some(*m) } else { None }).collect()
+    }
+
+    /// Bleep = fader mute of slot 0 (a button like the fader mute buttons).
+    fn slot_button(e: &mut Engine, t0: Instant) {
+        with_cfg(e, t0 + ms(1), |c| {
+            c.buttons.insert("Bleep".into(), Action::SlotMuteToggle { slot: 0 });
+        });
+    }
+
+    #[test]
+    fn a_fader_mute_button_acts_on_release_and_the_fader_stays() {
+        let (mut e, t0) = engine();
+        slot_button(&mut e, t0);
+        let t = e.target(0).unwrap();
+        assert!(mutes(&press(&mut e, "Bleep", true, t0 + ms(10))).is_empty(), "nothing on press");
+        let fx = press(&mut e, "Bleep", false, t0 + ms(100));
+        assert_eq!(mutes(&fx), vec![(t.clone(), true)]);
+        assert!(motors(&fx).is_empty(), "the fader does not move");
+        assert_eq!(blink_of(&e, "Bleep"), (true, false, "#FF3B30".to_string()), "solid red");
+        press(&mut e, "Bleep", true, t0 + ms(200));
+        let fx = press(&mut e, "Bleep", false, t0 + ms(300));
+        assert_eq!(mutes(&fx), vec![(t, false)]);
+    }
+
+    #[test]
+    fn a_long_fader_mute_press_mutes_everywhere_flashes_and_one_press_ends_it() {
+        let (mut e, t0) = engine();
+        slot_button(&mut e, t0);
+        let channel = match e.target(0).unwrap() {
+            Target::Cell { channel, .. } | Target::Channel { channel } => channel,
+            Target::Mix { .. } => panic!("the test group uses channels"),
+        };
+        press(&mut e, "Bleep", true, t0 + ms(10));
+        let fx = e.tick(t0 + ms(10) + LONG_PRESS + ms(10));
+        assert_eq!(mutes(&fx), vec![(Target::Channel { channel: channel.clone() }, true)]);
+        assert!(motors(&fx).is_empty(), "the fader does not move");
+        assert_eq!(blink_of(&e, "Bleep"), (true, true, "#FF3B30".to_string()));
+        assert!(mutes(&press(&mut e, "Bleep", false, t0 + ms(900))).is_empty(), "release after a long press does nothing");
+        press(&mut e, "Bleep", true, t0 + ms(1000));
+        let fx = press(&mut e, "Bleep", false, t0 + ms(1100));
+        assert!(mutes(&fx).contains(&(Target::Channel { channel }, false)));
+        assert!(!blink_of(&e, "Bleep").1);
+    }
+
+    #[test]
+    fn the_api_action_still_toggles_at_once() {
+        let (mut e, t0) = engine();
+        let t = e.target(0).unwrap();
+        let fx = e.action(Action::SlotMuteToggle { slot: 0 }, Source::Streamdeck, t0 + ms(10));
+        assert_eq!(mutes(&fx), vec![(t, true)]);
+    }
+
+    #[test]
+    fn device_mute_is_off_by_default_and_follows_the_master_when_enabled() {
+        let (mut e, t0) = mon_engine();
+        e.audio_event(AudioEvent::State(ConnState::Connected), t0);
+        e.controller_event(ControllerEvent::State(ConnState::Connected), t0);
+        let mic = Target::Channel { channel: "mic".into() };
+        e.matrix.set_muted(&mic, true);
+        assert!(device_mutes(&e.tick(t0 + ms(10))).is_empty(), "default: off");
+        with_cfg(&mut e, t0 + ms(20), |c| c.monitoring.device_mute_on_all = true);
+        assert_eq!(device_mutes(&e.tick(t0 + ms(30))), vec![true]);
+        assert!(device_mutes(&e.tick(t0 + ms(40))).is_empty(), "only on a change");
+        assert!(e.snapshot(t0 + ms(40)).monitoring.device_muted);
+        // lifted anywhere (here: in Wave Link): the device opens as well
+        e.matrix.set_muted(&mic, false);
+        assert_eq!(device_mutes(&e.tick(t0 + ms(50))), vec![false]);
+        assert!(!e.snapshot(t0 + ms(50)).monitoring.device_muted);
+    }
+
+    #[test]
+    fn device_mute_comes_back_after_a_reconnect_and_ends_when_the_option_is_switched_off() {
+        let (mut e, t0) = mon_engine();
+        e.audio_event(AudioEvent::State(ConnState::Connected), t0);
+        e.controller_event(ControllerEvent::State(ConnState::Connected), t0);
+        with_cfg(&mut e, t0 + ms(1), |c| c.monitoring.device_mute_on_all = true);
+        e.matrix.set_muted(&Target::Channel { channel: "mic".into() }, true);
+        assert_eq!(device_mutes(&e.tick(t0 + ms(10))), vec![true]);
+        // the GoXLR came back: writing the configuration unmuted it
+        e.controller_event(ControllerEvent::State(ConnState::Connected), t0 + ms(20));
+        assert_eq!(device_mutes(&e.tick(t0 + ms(30))), vec![true]);
+        with_cfg(&mut e, t0 + ms(40), |c| c.monitoring.device_mute_on_all = false);
+        assert_eq!(device_mutes(&e.tick(t0 + ms(50))), vec![false]);
+    }
+
+    #[test]
+    fn device_mute_also_follows_the_channel_of_the_cough_button() {
+        let (mut e, t0) = engine();
+        e.audio_event(AudioEvent::State(ConnState::Connected), t0);
+        e.controller_event(ControllerEvent::State(ConnState::Connected), t0);
+        with_cfg(&mut e, t0 + ms(1), |c| {
+            c.monitoring.device_mute_on_all = true;
+            c.buttons.insert("MicrophoneMute".into(), Action::Target { target: cell("Chat", "Stream"), op: mute(MuteMode::Toggle), phase: Phase::Tap, long_press_all: true, direct_monitor: None });
+        });
+        // a mute of the single cell is not "everywhere"
+        press(&mut e, "MicrophoneMute", true, t0 + ms(10));
+        press(&mut e, "MicrophoneMute", false, t0 + ms(100));
+        assert!(device_mutes(&e.tick(t0 + ms(110))).is_empty());
+        press(&mut e, "MicrophoneMute", true, t0 + ms(200));
+        let mut fx = e.tick(t0 + ms(200) + LONG_PRESS + ms(10));
+        fx.extend(e.tick(t0 + ms(200) + LONG_PRESS + ms(20)));
+        assert_eq!(device_mutes(&fx), vec![true], "the long press mutes the master");
+    }
+
     #[test]
     fn long_press_flashes_and_one_press_ends_every_mute_state_like_the_utility() {
         let (mut e, t0) = engine();
@@ -2913,7 +3116,8 @@ mod tests {
     #[test]
     fn rate_limiting_never_delays_other_display_changes() {
         let (mut e, t0) = engine();
-        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(5));
+        e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: true }, t0 + ms(2));
+        let fx = e.controller_event(ControllerEvent::Button { name: "Fader2Mute".into(), pressed: false }, t0 + ms(5));
         assert!(last_slots(&fx).is_some(), "a mute LED shows at once, even right after the previous write");
     }
 

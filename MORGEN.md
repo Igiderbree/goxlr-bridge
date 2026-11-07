@@ -127,6 +127,18 @@ Mit echtem Standby (machst du selbst):
 2. Erwartet: Taste blinkt, Mikrofon in Wave Link überall stumm. Prüfen: In welchen Farben blinkt sie (Rot/Schwarz?), und ist das gut sichtbar?
 3. Kurz drücken: Blinken aus, Mikrofon überall frei. Das Blinken selbst macht die Firmware; ob es so aussieht, steht nicht im Quellcode.
 
+### Fader-Mute-Tasten wie im Utility
+1. Mute-Taste von Fader 1 drücken und halten, nach kurzer Zeit loslassen: Es wird erst beim Loslassen stumm, LED rot, der Fader bleibt stehen. Nochmal kurz: wieder laut.
+2. Mute-Taste 0,5 s halten: Der Kanal wird überall stumm und die LED **blinkt**, der Fader bleibt stehen. Loslassen ändert nichts. Ein kurzer Druck hebt alles auf.
+3. In Wave Link während des Blinkens das Master-Stumm des Kanals aufheben: Das Blinken endet.
+
+### Stumm auch am GoXLR (Standard aus)
+1. Seite Gerät, Bereich Monitoring: „Bei ‚überall stumm‘ auch am GoXLR stummschalten“ an, speichern. Windows-Aufnahme oder Discord direkt auf „Chat Mic (… GoXLR)“ stellen und den Pegel beobachten.
+2. Cough 0,5 s halten: Im Status steht „Mic-Kanal am GoXLR: stumm“, das Aufnahmeprogramm bekommt Stille. Im Modus Direct hörst du dich nicht mehr.
+3. Kurz drücken: „frei“, das Programm hört dich wieder, du dich auch.
+4. Gegenprobe: Stumm nur im Chat Mix (kurzer Druck) lässt den Mic-Kanal frei.
+5. Während „stumm“: `Konfiguration neu schreiben` (Seite Gerät) ausführen, es muss stumm bleiben. Dann Master in Wave Link aufheben: Das Gerät wird frei.
+
 ## Offene Fragen
 - Farbzuordnung unten/oben und die Darstellung von "Zwei Farben" sind Annahmen (D24); der LED-Probe klärt, ob mehr möglich ist.
 - Bar-Pegelanzeige (echte Balken) hängt am Ergebnis des Probes (ROADMAP).

@@ -115,6 +115,7 @@ export interface Config {
     curve: Curve;
     saved_muted: boolean | null;
     user_mute: boolean;
+    device_mute_on_all?: boolean;
   };
   groups: Group[];
   active_group: string;
@@ -193,6 +194,7 @@ export interface MonitoringState {
   /** Das Mikrofon hat eine Zelle im Monitor-Mix. */
   cell_present: boolean;
   user_mute: boolean;
+  device_muted?: boolean;
   /** Wave-Link-Pegel des Mikrofons im Monitor-Mix (0..1). */
   level: number | null;
   /** Mic-Monitor-Pegel am GoXLR (0..255). */

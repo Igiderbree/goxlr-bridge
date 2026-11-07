@@ -144,6 +144,11 @@ export function DeviceView() {
           </div>
         </Field>
         <p class="hint">Trim und Kurve gleichen die Lautstärke der beiden Modi an: Stelle im Modus Direct den Regler im Monitor-Mix auf einen mittleren Wert und ändere den Trim, bis es genauso laut klingt wie in Wave Link. Bei Pegel 100 % und Trim 0 dB steht Mic Monitor auf {monitorVolume(mon.curve, 0, 1)} von 255.</p>
+        <label class="check field" style={{ display: 'flex', flexDirection: 'row' }}>
+          <input type="checkbox" checked={mon.device_mute_on_all ?? false} onChange={(e) => setMon((m) => { m.device_mute_on_all = (e.target as HTMLInputElement).checked; })} />
+          <span>Bei „überall stumm“ auch am GoXLR stummschalten</span>
+        </label>
+        <p class="hint">Solange das Mikrofon in Wave Link überall stumm ist (Kanal „{mon.mic_channel || '?'}“ oder der Kanal der Cough-Taste), ist auch der Mic-Kanal am GoXLR stumm. Dann hören dich auch Programme nicht, die direkt „Chat Mic“ aufnehmen. Du hörst dich in dieser Zeit auch im Modus Direct nicht, selbst wenn eine Taste das Direkt-Signal sonst nicht mitschaltet.</p>
         <h3>Status</h3>
         <dl class="kv">
           <dt>Aktiver Modus</dt><dd>{active === 'direct' ? 'Direct (über das GoXLR)' : 'Wave Link'}</dd>
@@ -151,6 +156,7 @@ export function DeviceView() {
           <dt>Mikrofon im Monitor-Mix</dt><dd>{live ? (live.cell_present ? `Pegel ${live.level === null ? '-' : Math.round(live.level * 100) + ' %'}` : 'keine Zelle (nichts zu stummschalten, voller Pegel)') : '-'}</dd>
           <dt>Mic Monitor am GoXLR</dt><dd>{active === 'direct' ? `${live?.volume ?? 0} von 255 (Vorschau mit Entwurf: ${previewVol})` : 'aus'}</dd>
           <dt>Dein Mute (Direkt-Signal)</dt><dd>{active === 'direct' ? (live?.user_mute ? 'stumm' : 'hörbar') : '-'}</dd>
+          <dt>Mic-Kanal am GoXLR</dt><dd>{live?.device_muted ? 'stumm' : 'frei'}</dd>
         </dl>
         {active === 'direct' && <div class="alert alert-info" role="note">Im Modus Direct ist das Mikrofon im Monitor-Mix absichtlich stumm gesetzt. Ein Mute, den du in Wave Link, am GoXLR (Slot-Mute) oder am Stream Deck setzt, wirkt auf das Direkt-Signal.</div>}
       </section>

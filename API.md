@@ -277,6 +277,8 @@ Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt s
 - `direct_monitor`: `true`/`false`/`null` (Standard: mit, wenn der ganze Kanal stumm wird: Zeile oder langes Drücken). Gilt nur im Monitoring-Modus `direct` und nur für den Mikrofon-Kanal; nur ein so gesetztes Stumm wird so auch wieder aufgehoben.
 - Die Zelle Mikrofon × Monitor-Mix gehört im Modus `direct` der Bridge (sie hält sie stumm). Ein Stumm für diese Zelle wird zum Nutzer-Stumm des Direkt-Signals (`monitoring.user_mute`), die Wave-Link-Zelle bleibt unverändert.
 - Zustand: `POST /api/target/state` `{"targets":[TargetSel, …]}` (höchstens 64) → `{"states":[{"state":"muted|unmuted|mixed","all":true|false,"level":0..1}|{"error":"…"}]}` (`all`: überall stumm durch langes Drücken, dann ist auch eine Zelle `muted`); per WebSocket `{"type":"target_state","id":…,"targets":[…]}` → `{"type":"target_state","id":…,"states":[…]}`. Im Netz für „Nur Ansicht“ erlaubt (lesend).
+- `slot.mute.toggle` auf einer GoXLR-Taste: wirkt beim Loslassen, 0,5 s halten = der Kanal überall stumm (blinkt), der Fader bleibt stehen. Über API und Stream Deck schaltet die Aktion sofort um.
+- `monitoring.device_mute_on_all` (Standard `false`): Solange der Wave-Link-Master des Mikrofons stumm ist, ist auch der Mic-Kanal am GoXLR stumm; Zustand in `monitoring.device_muted` des Snapshots.
 - Tasten-LED: stumm = rot, teilweise stumm = orange, überall stumm durch langes Drücken = rot blinkend, sonst aus (gedimmt); `set`/`toggle2`: an, wenn der Wert (bzw. B) erreicht ist.
 
 

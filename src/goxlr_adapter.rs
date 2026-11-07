@@ -83,6 +83,7 @@ pub struct GoxlrAdapter {
     probe: Option<Probe>,
     device: DeviceConfig,
     fader_events: bool,
+    mic_device_muted: bool,
     pipe: Arc<ipc::Shared>,
     shown: Shown,
     job: VecDeque<Step>,
@@ -105,6 +106,7 @@ impl GoxlrAdapter {
             probe: None,
             device,
             fader_events,
+            mic_device_muted: false,
             pipe,
             shown: Shown::default(),
             job: VecDeque::new(),
@@ -161,7 +163,12 @@ impl GoxlrAdapter {
 
     fn apply_device(&self, x: &mut Goxlr) -> Result<()> {
         let cfg = config::resolve(&self.device)?;
-        setup::apply(x, &cfg)
+        setup::apply(x, &cfg)?;
+        // writing the configuration unmutes everything: a mute that is on stays on
+        if self.mic_device_muted {
+            write_mic_mute(x, true)?;
+        }
+        Ok(())
     }
 
     fn faders(&self) -> Result<[Channel; 4]> {
@@ -268,6 +275,13 @@ const FADER_TRAVEL: Duration = Duration::from_millis(1200);
 /// When the configuration is written again after connecting (see `session`).
 const REWRITE_AFTER_CONNECT: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(20)];
 
+/// The Mic channel on the device plus the effect parameter for it, as the Utility does for a mute
+/// to all (`daemon/src/device.rs:875-876`, `daemon/src/mic_profile.rs:762-785`).
+fn write_mic_mute(x: &mut Goxlr, muted: bool) -> Result<()> {
+    x.set_channel_state(Channel::Mic as u8, muted)?;
+    x.set_effects(&[(protocol::EFFECT_MIC_INPUT_MUTE, muted as i32)])
+}
+
 fn find_goxlr(api: &tusb::Api) -> Result<u32> {
     api.devices()?
         .iter()
@@ -310,6 +324,7 @@ impl ControllerDevice for GoxlrAdapter {
         self.resets.clear();
         self.power_handled = 0;
         self.dark = false;
+        self.mic_device_muted = false; // the engine says it again after connecting
         self.parked = None;
         self.faders_quiet_until = None;
 
@@ -429,6 +444,11 @@ impl ControllerDevice for GoxlrAdapter {
                     ControllerCmd::LedProbe { fader } => {
                         self.probe = Some(Probe { fader: fader.min(3), started: Instant::now(), phase: None });
                         bus.log(LogLevel::Info, format!("LED-Probe an Fader {}: {} s je Stil (Verlauf, Zwei Farben, Meter)", fader + 1, PROBE_PHASE.as_secs()));
+                    }
+                    ControllerCmd::MicDeviceMute(m) => {
+                        self.mic_device_muted = m;
+                        bus.beats.beat(Thread::Goxlr, "Mic stumm");
+                        write_mic_mute(&mut x, m)?;
                     }
                     ControllerCmd::MicMonitor(v) => {
                         // live follow of the Wave Link slider; also kept for the rewrite after a reset
