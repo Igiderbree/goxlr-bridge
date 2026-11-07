@@ -34,6 +34,11 @@ pub enum Msg {
     LevelSim { active: bool, hold: bool, style: Option<crate::model::FaderStyle> },
     /// Feasibility test: move a fader without Wave Link noticing.
     TestFader { slot: usize, value: u8 },
+    /// Latency measurement: the motor moves `slot` and its readings count as a hand on the fader.
+    LatencyBegin { slot: usize, reply: Sender<Result<u8, String>> },
+    LatencyMotor { slot: usize, value: u8 },
+    /// Ends the measurement and puts the level and the fader back.
+    LatencyEnd,
     /// Hardware probe of one fader's LED colour slots (API `POST /api/led/probe`).
     LedProbe { fader: usize },
     /// The level simulation runner changed its status: publish a new snapshot.

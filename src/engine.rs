@@ -356,6 +356,8 @@ pub struct Snapshot {
 const ECHO_TOLERANCE: f32 = 0.008;
 const ECHO_WINDOW: Duration = Duration::from_millis(2500);
 const FADER_DEADBAND: u8 = 2;
+/// A motor that reached its target only needs this long to settle (ms).
+const MOTOR_ARRIVED: u64 = 150;
 
 #[derive(Debug, Default)]
 struct SlotState {
@@ -412,6 +414,8 @@ pub struct Engine {
     tgt_all: BTreeSet<String>,
     /// A `target` action muted the Direct Monitoring signal (so only it un-mutes it again).
     tgt_dm: bool,
+    /// Latency measurement: this slot's motor travel counts as a hand; the level to restore.
+    latency_slot: Option<(usize, f32)>,
 }
 
 /// A pressed key of a `target` action (GoXLR button, Stream Deck key) until it is released.
@@ -560,6 +564,7 @@ impl Engine {
             tgt_press: HashMap::new(),
             tgt_all: BTreeSet::new(),
             tgt_dm: false,
+            latency_slot: None,
         }
     }
 
@@ -828,9 +833,12 @@ impl Engine {
     // -------------------------------------------------------- motor
 
     fn motor(&mut self, slot: usize, value: u8, now: Instant, fx: &mut Vec<Effect>) {
+        let settle = self.cfg.timing.motor_settle_ms;
         let st = &mut self.slots[slot];
         st.known = Some(value);
-        st.motor_until = Some(now + Duration::from_millis(self.cfg.timing.motor_settle_ms));
+        // no travel, no long wait: a hand may follow at once
+        let wait = if st.hw.abs_diff(value) <= FADER_DEADBAND { MOTOR_ARRIVED.min(settle) } else { settle };
+        st.motor_until = Some(now + Duration::from_millis(wait));
         fx.push(Effect::Controller(ControllerCmd::MotorFader { slot, value }));
     }
 
@@ -990,18 +998,25 @@ impl Engine {
                     fx.push(Effect::Publish); // feasibility test: hand and motor moves are not Wave Link's business
                     return fx;
                 }
-                if let Some(until) = self.slots[slot].motor_until {
+                let measured = self.latency_slot.is_some_and(|(s, _)| s == slot);
+                if let Some(until) = self.slots[slot].motor_until.filter(|_| !measured) {
                     if now < until {
+                        // arrived: readings soon count as a hand again, the fader is not blocked for the full time
+                        if self.slots[slot].known.is_some_and(|k| k.abs_diff(value) <= FADER_DEADBAND) {
+                            let soon = now + Duration::from_millis(MOTOR_ARRIVED);
+                            self.slots[slot].motor_until = Some(until.min(soon));
+                        }
                         fx.push(Effect::Publish); // motor travel: show it, do not forward
                         return fx;
                     }
                     self.slots[slot].motor_until = None;
                 }
-                let edge = value == 0 || value == 255;
+                // a measurement run counts every reading, its small moves would end in the deadband
+                let edge = value == 0 || value == 255 || measured;
                 if self.slots[slot].known.is_some_and(|k| k.abs_diff(value) < FADER_DEADBAND) && !edge {
                     return fx;
                 }
-                if self.slots[slot].known == Some(value) {
+                if self.slots[slot].known == Some(value) && !measured {
                     return fx;
                 }
                 self.slots[slot].known = Some(value);
@@ -1571,6 +1586,41 @@ impl Engine {
         fx
     }
 
+    /// The slot that currently controls `t`.
+    pub fn slot_of(&self, t: &Target) -> Option<usize> {
+        (0..SLOTS).find(|s| self.target(*s).as_ref() == Some(t))
+    }
+
+    /// Latency measurement on `slot`: returns the fader position the run starts from.
+    pub fn latency_begin(&mut self, slot: usize) -> Result<u8, String> {
+        let t = self.target(slot.min(SLOTS)).filter(|_| slot < SLOTS).ok_or("dieser Fader hat kein Ziel")?;
+        let level = self.matrix.level(&t).ok_or("Pegel des Ziels unbekannt")?;
+        self.latency_slot = Some((slot, level));
+        // from the level, not from the last reading: a fader that never moved has reported nothing
+        Ok(self.slot_cfg(slot).level_to_fader(level))
+    }
+
+    pub fn latency_motor(&mut self, slot: usize, value: u8, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        if self.latency_slot.is_some_and(|(s, _)| s == slot) {
+            self.motor(slot, value, now, &mut fx);
+        }
+        fx
+    }
+
+    /// Back to the level from before the run; the motor follows.
+    pub fn latency_end(&mut self, now: Instant) -> Vec<Effect> {
+        self.clock = now;
+        let mut fx = Vec::new();
+        if let Some((slot, level)) = self.latency_slot.take() {
+            self.slots[slot].touched_at = None;
+            self.user_level(slot, level, now, &mut fx);
+            self.sync_slot(slot, now, true, &mut fx);
+        }
+        fx
+    }
+
     /// Feasibility test only: moves the fader of `slot`; Wave Link is not told.
     pub fn test_motor(&mut self, slot: usize, value: u8, now: Instant) -> Vec<Effect> {
         self.clock = now;
@@ -1939,16 +1989,29 @@ mod tests {
     }
 
     #[test]
+    fn a_motor_that_arrived_no_longer_blocks_the_hand() {
+        let (mut e, t0) = engine();
+        // the motors went to 128 at t0: on the way, then there
+        assert!(levels(&e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 60 }, t0 + ms(100))).is_empty());
+        assert!(levels(&e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 128 }, t0 + ms(200))).is_empty());
+        // within the settle time of the arrival it can still be the motor
+        assert!(levels(&e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 135 }, t0 + ms(300))).is_empty());
+        // long before the 700 ms are over it is a hand
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 150 }, t0 + ms(400));
+        assert_eq!(levels(&fx).len(), 1);
+    }
+
+    #[test]
     fn rate_limit_defers_to_tick() {
         let (mut e, t0) = engine();
         let t = t0 + ms(2000);
         let a = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 10 }, t);
-        let b = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 20 }, t + ms(10));
-        let c = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 30 }, t + ms(20));
-        assert_eq!(levels(&a).len(), 1);
+        let b = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 20 }, t + ms(5));
+        let c = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 30 }, t + ms(10));
+        assert_eq!(levels(&a).len(), 1, "the first value leaves at once");
         assert!(levels(&b).is_empty() && levels(&c).is_empty());
-        assert!(e.tick(t + ms(30)).iter().all(|f| !matches!(f, Effect::Audio(_))), "still inside the interval");
-        let fx = e.tick(t + ms(60));
+        assert!(e.tick(t + ms(12)).iter().all(|f| !matches!(f, Effect::Audio(_))), "still inside the interval");
+        let fx = e.tick(t + ms(20));
         let l = levels(&fx);
         assert_eq!(l.len(), 1);
         assert!((l[0].1 - 30.0 / 255.0).abs() < 1e-4, "only the newest value is sent");
@@ -2646,6 +2709,28 @@ mod tests {
     fn blink_of(e: &Engine, name: &str) -> (bool, bool, String) {
         let l = e.leds(&e.views()).into_iter().find(|l| l.button == name).unwrap();
         (l.on, l.blink, l.colour)
+    }
+
+    #[test]
+    fn a_latency_run_forwards_motor_travel_and_restores_level_and_fader() {
+        let (mut e, t0) = engine();
+        let level = e.matrix.level(&e.target(0).unwrap()).unwrap();
+        e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 100 }, t0 + ms(1000));
+        let start = e.latency_begin(0).unwrap();
+        assert!(start.abs_diff(100) <= 1, "{start}");
+        let level = e.latency_slot.map(|(_, l)| l).unwrap_or(level);
+        assert_eq!(motors(&e.latency_motor(0, 120, t0 + ms(2000))), vec![(0, 120)]);
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 110 }, t0 + ms(2010));
+        assert!(fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::SetLevel { .. }))), "travel counts as a hand during the run");
+        let fx = e.latency_end(t0 + ms(2100));
+        assert_eq!(e.matrix.level(&e.target(0).unwrap()), Some(level), "level restored");
+        assert!(!motors(&fx).is_empty(), "the motor follows");
+        assert!(e.latency_begin(9).is_err());
+        // afterwards motor travel is not forwarded any more
+        e.latency_slot = None;
+        e.motor(0, 40, t0 + ms(3000), &mut Vec::new());
+        let fx = e.controller_event(ControllerEvent::FaderMoved { slot: 0, value: 60 }, t0 + ms(3010));
+        assert!(!fx.iter().any(|f| matches!(f, Effect::Audio(AudioCmd::SetLevel { .. }))));
     }
 
     #[test]

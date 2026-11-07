@@ -118,6 +118,11 @@ impl Core {
                     let _ = self.controller_tx.send(c);
                 }
                 Effect::Audio(a) => {
+                    if let AudioCmd::SetLevel { target, .. } = &a {
+                        if let Some(slot) = self.engine.slot_of(target) {
+                            crate::latency::queued(slot, format!("{target:?}"), now);
+                        }
+                    }
                     let _ = self.audio_tx.send(a);
                 }
                 Effect::Publish => self.dirty = true,
@@ -207,6 +212,7 @@ impl Core {
     fn handle(&mut self, msg: Msg, now: Instant) {
         let stage = match &msg {
             Msg::Controller(_) => "Controller-Ereignis",
+            Msg::LatencyBegin { .. } | Msg::LatencyMotor { .. } | Msg::LatencyEnd => "Latenzmessung",
             Msg::Audio(_) => "Audio-Ereignis",
             Msg::Action { .. } => "Action",
             Msg::SetConfig(_) => "Konfiguration übernehmen",
@@ -222,6 +228,9 @@ impl Core {
             Msg::Controller(ev) => {
                 if matches!(ev, ControllerEvent::MicLevel(_)) {
                     self.dirty = true;
+                }
+                if let ControllerEvent::FaderMoved { slot, .. } = ev {
+                    crate::latency::core_in(slot, now);
                 }
                 match &ev {
                     ControllerEvent::State(s) => {
@@ -277,6 +286,17 @@ impl Core {
                 let fx = self.engine.test_motor(slot, value, now);
                 self.dispatch(fx, now);
             }
+            Msg::LatencyBegin { slot, reply } => {
+                let _ = reply.send(self.engine.latency_begin(slot));
+            }
+            Msg::LatencyMotor { slot, value } => {
+                let fx = self.engine.latency_motor(slot, value, now);
+                self.dispatch(fx, now);
+            }
+            Msg::LatencyEnd => {
+                let fx = self.engine.latency_end(now);
+                self.dispatch(fx, now);
+            }
             Msg::Republish => self.dirty = true,
             Msg::Redisplay => {
                 let fx = self.engine.redisplay(now);
@@ -306,6 +326,7 @@ impl Core {
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
+        crate::util::raise_thread_priority();
         self.shared.beats.set_active(Thread::Core, true);
         loop {
             let now = Instant::now();
@@ -410,8 +431,9 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
 
     let b = bus.clone();
     let device = cfg.device.clone();
+    let fader_events = cfg.timing.fader_events;
     let power = shared.power.clone();
-    std::thread::Builder::new().name("goxlr".into()).spawn(move || supervise_controller(Box::new(GoxlrAdapter::new(device, pipe, power)), b, ctl_rx))?;
+    std::thread::Builder::new().name("goxlr".into()).spawn(move || supervise_controller(Box::new(GoxlrAdapter::new(device, fader_events, pipe, power)), b, ctl_rx))?;
     let b = bus.clone();
     let wl_port = cfg.wavelink.port;
     std::thread::Builder::new().name("wavelink".into()).spawn(move || supervise_audio(Box::new(WaveLinkAdapter::new(wl_port)), b, aud_rx))?;

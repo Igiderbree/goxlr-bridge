@@ -7,7 +7,11 @@ use crate::model::Target;
 use crate::wavelink::Client;
 use anyhow::Result;
 use serde_json::{json, Value};
-use std::{sync::mpsc::Receiver, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::mpsc::{Receiver, RecvTimeoutError},
+    time::{Duration, Instant},
+};
 
 pub struct WaveLinkAdapter {
     preferred_port: Option<u16>,
@@ -121,23 +125,60 @@ pub fn parse_meters(p: &Value) -> Vec<(MeterKey, f32)> {
     out
 }
 
-fn apply(c: &mut Client, cmd: &AudioCmd, subscribed: &mut Vec<MeterKey>) -> Result<()> {
-    let (method, params) = match cmd {
-        AudioCmd::Meters(want) => return sync_meters(c, subscribed, want),
-        AudioCmd::Reconnect => anyhow::bail!("Neuverbindung nach dem Standby"),
-        AudioCmd::SetLevel { target, level } => match target {
-            Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "level": level }] })),
-            Target::Channel { channel } => ("setChannel", json!({ "id": channel, "level": level })),
-            Target::Mix { mix } => ("setMix", json!({ "id": mix, "level": level })),
-        },
-        AudioCmd::SetMuted { target, muted } => match target {
-            Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "isMuted": muted }] })),
-            Target::Channel { channel } => ("setChannel", json!({ "id": channel, "isMuted": muted })),
-            Target::Mix { mix } => ("setMix", json!({ "id": mix, "isMuted": muted })),
-        },
-    };
-    c.call(method, params).map(|_| ())
+fn level_request(target: &Target, level: f32) -> (&'static str, Value) {
+    match target {
+        Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "level": level }] })),
+        Target::Channel { channel } => ("setChannel", json!({ "id": channel, "level": level })),
+        Target::Mix { mix } => ("setMix", json!({ "id": mix, "level": level })),
+    }
 }
+
+fn mute_request(target: &Target, muted: bool) -> (&'static str, Value) {
+    match target {
+        Target::Cell { channel, mix } => ("setChannel", json!({ "id": channel, "mixes": [{ "id": mix, "isMuted": muted }] })),
+        Target::Channel { channel } => ("setChannel", json!({ "id": channel, "isMuted": muted })),
+        Target::Mix { mix } => ("setMix", json!({ "id": mix, "isMuted": muted })),
+    }
+}
+
+/// Levels on their way out: per target only the newest value waits, and a target gets its next
+/// value when Wave Link answered the previous one. So the first value leaves at once, a moving
+/// fader never builds a queue of old values, and the rate adapts to how fast Wave Link is.
+#[derive(Default)]
+pub struct Coalescer {
+    wanted: Vec<(String, Target, f32)>,
+    in_flight: HashMap<String, Instant>,
+}
+
+impl Coalescer {
+    pub fn offer(&mut self, target: Target, level: f32) {
+        let key = format!("{target:?}");
+        match self.wanted.iter_mut().find(|(k, _, _)| *k == key) {
+            Some(w) => w.2 = level,
+            None => self.wanted.push((key, target, level)),
+        }
+    }
+
+    /// The next value to write, if any target is free; marks it as under way.
+    pub fn next(&mut self, now: Instant) -> Option<(String, Target, f32)> {
+        let free = |k: &String, m: &HashMap<String, Instant>| m.get(k).is_none_or(|t| now.duration_since(*t) >= REPLY_PATIENCE);
+        let i = self.wanted.iter().position(|(k, _, _)| free(k, &self.in_flight))?;
+        let w = self.wanted.remove(i);
+        self.in_flight.insert(w.0.clone(), now);
+        Some(w)
+    }
+
+    pub fn answered(&mut self, key: &str) {
+        self.in_flight.remove(key);
+    }
+}
+
+/// An unanswered write does not hold a target back longer than this.
+const REPLY_PATIENCE: Duration = Duration::from_millis(500);
+/// Without commands the socket is looked at this often; a command wakes the thread at once.
+const IDLE_WAIT: Duration = Duration::from_millis(10);
+/// At most this many incoming messages before the commands get their turn again.
+const READ_BURST: usize = 64;
 
 impl AudioBackend for WaveLinkAdapter {
     fn name(&self) -> &'static str {
@@ -145,6 +186,7 @@ impl AudioBackend for WaveLinkAdapter {
     }
 
     fn session(&mut self, bus: &Bus, cmds: &Receiver<AudioCmd>) -> Result<()> {
+        crate::util::raise_thread_priority();
         bus.audio(AudioEvent::State(ConnState::Connecting));
         while cmds.try_recv().is_ok() {} // stale
         let mut c = Client::connect_with(self.preferred_port)?;
@@ -153,9 +195,12 @@ impl AudioBackend for WaveLinkAdapter {
         bus.log(LogLevel::Info, format!("Wave Link verbunden (Port {}): {} Kanäle, {} Mixe", c.port, matrix.channels.len(), matrix.mixes.len()));
         bus.audio(AudioEvent::State(ConnState::Connected));
         bus.audio(AudioEvent::Matrix(matrix.clone()));
-        c.set_read_timeout(Duration::from_millis(25))?;
-        let mut queue: Vec<Value> = std::mem::take(&mut c.pending);
+        c.set_nonblocking(true)?;
+        let mut incoming: VecDeque<Value> = std::mem::take(&mut c.pending).into();
         let mut subscribed: Vec<MeterKey> = Vec::new();
+        let mut out = Coalescer::default();
+        // request id -> key of the level it carries (None: a mute)
+        let mut waiting: HashMap<u64, Option<String>> = HashMap::new();
         bus.beats.set_active(Thread::WaveLink, true);
         struct Off(std::sync::Arc<crate::adapters::Beats>);
         impl Drop for Off {
@@ -169,50 +214,102 @@ impl AudioBackend for WaveLinkAdapter {
                 return Ok(());
             }
             bus.beats.beat(Thread::WaveLink, "Warten");
-            while let Ok(cmd) = cmds.try_recv() {
-                bus.beats.beat(Thread::WaveLink, "Befehl senden");
-                if let Err(e) = apply(&mut c, &cmd, &mut subscribed) {
-                    let msg = format!("{e:#}");
-                    if msg.contains("rpc error") {
-                        bus.log(LogLevel::Warn, format!("Wave Link lehnt Befehl ab: {msg}"));
-                    } else {
-                        return Err(e);
+            // ---- what Wave Link sent
+            let mut busy = false;
+            for _ in 0..READ_BURST {
+                let msg = match incoming.pop_front() {
+                    Some(m) => Some(m),
+                    None => c.read_json()?,
+                };
+                let Some(m) = msg else { break };
+                busy = true;
+                if let Some(id) = m["id"].as_u64() {
+                    if let Some(key) = waiting.remove(&id) {
+                        if let Some(k) = key {
+                            out.answered(&k);
+                            crate::latency::wl_reply(&k);
+                        }
+                        if let Some(err) = m.get("error") {
+                            bus.log(LogLevel::Warn, format!("Wave Link lehnt Befehl ab: {err}"));
+                        }
                     }
+                    continue;
                 }
-                queue.append(&mut c.pending);
+                handle_notification(&m, bus, &mut matrix);
             }
-            let msg = match queue.pop() {
-                Some(m) => Some(m),
-                None => c.read_json()?,
+            // ---- commands: sleeps only when there is nothing to do, a command ends the sleep
+            let mut cmd = if busy {
+                cmds.try_recv().ok()
+            } else {
+                match cmds.recv_timeout(IDLE_WAIT) {
+                    Ok(c) => Some(c),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
             };
-            let Some(m) = msg else { continue };
-            let p = &m["params"];
-            match m["method"].as_str().unwrap_or_default() {
-                "channelChanged" => bus.audio(AudioEvent::Channel(parse_channel_patch(p))),
-                "mixChanged" => bus.audio(AudioEvent::Mix(parse_mix_patch(p))),
-                "levelMeterChanged" => {
-                    let list = parse_meters(p);
-                    if !list.is_empty() {
-                        bus.audio(AudioEvent::Meter(list));
+            while let Some(current) = cmd {
+                bus.beats.beat(Thread::WaveLink, "Befehl senden");
+                match current {
+                    AudioCmd::SetLevel { target, level } => out.offer(target, level),
+                    AudioCmd::SetMuted { target, muted } => {
+                        let (method, params) = mute_request(&target, muted);
+                        let id = c.send(method, params)?;
+                        waiting.insert(id, None);
                     }
+                    AudioCmd::Meters(want) => {
+                        if let Err(e) = sync_meters(&mut c, &mut subscribed, &want) {
+                            let msg = format!("{e:#}");
+                            if !msg.contains("rpc error") {
+                                return Err(e);
+                            }
+                            bus.log(LogLevel::Warn, format!("Wave Link lehnt Befehl ab: {msg}"));
+                        }
+                        incoming.extend(c.pending.drain(..));
+                    }
+                    AudioCmd::Reconnect => anyhow::bail!("Neuverbindung nach dem Standby"),
                 }
-                "channelsChanged" => {
-                    matrix.channels = parse_channels(p);
-                    bus.audio(AudioEvent::Matrix(matrix.clone()));
-                }
-                "mixesChanged" => {
-                    matrix.mixes = parse_mixes(p);
-                    bus.audio(AudioEvent::Matrix(matrix.clone()));
-                }
-                _ => {}
+                cmd = cmds.try_recv().ok();
             }
+            // ---- levels: the newest value of every free target
+            while let Some((key, target, level)) = out.next(Instant::now()) {
+                bus.beats.beat(Thread::WaveLink, "Befehl senden");
+                crate::latency::wl_write(&key);
+                let (method, params) = level_request(&target, level);
+                let id = c.send(method, params)?;
+                waiting.insert(id, Some(key));
+            }
+            c.flush()?;
+        }
+    }
+}
+
+fn handle_notification(m: &Value, bus: &Bus, matrix: &mut Matrix) {
+    let p = &m["params"];
+    match m["method"].as_str().unwrap_or_default() {
+        "channelChanged" => {
+            bus.audio(AudioEvent::Channel(parse_channel_patch(p)));
             // keep the local copy in step so full-list events do not drop newer values
-            match m["method"].as_str().unwrap_or_default() {
-                "channelChanged" => matrix.apply_channel(&parse_channel_patch(p)),
-                "mixChanged" => matrix.apply_mix(&parse_mix_patch(p)),
-                _ => {}
+            matrix.apply_channel(&parse_channel_patch(p));
+        }
+        "mixChanged" => {
+            bus.audio(AudioEvent::Mix(parse_mix_patch(p)));
+            matrix.apply_mix(&parse_mix_patch(p));
+        }
+        "levelMeterChanged" => {
+            let list = parse_meters(p);
+            if !list.is_empty() {
+                bus.audio(AudioEvent::Meter(list));
             }
         }
+        "channelsChanged" => {
+            matrix.channels = parse_channels(p);
+            bus.audio(AudioEvent::Matrix(matrix.clone()));
+        }
+        "mixesChanged" => {
+            matrix.mixes = parse_mixes(p);
+            bus.audio(AudioEvent::Matrix(matrix.clone()));
+        }
+        _ => {}
     }
 }
 
@@ -259,5 +356,104 @@ mod tests {
         assert_eq!(m[1].0, MeterKey { kind: "channel".into(), id: "c2".into(), sub: None });
         assert_eq!(m[2], (MeterKey { kind: "mix".into(), id: "m1".into(), sub: None }, 1.0), "clamped to 1");
         assert!(parse_meters(&json!({})).is_empty());
+    }
+
+    fn cell(m: &str) -> Target {
+        Target::Cell { channel: "c1".into(), mix: m.into() }
+    }
+
+    #[test]
+    fn the_first_value_leaves_at_once_and_only_the_newest_waits() {
+        let t0 = Instant::now();
+        let mut o = Coalescer::default();
+        o.offer(cell("m1"), 0.1);
+        let (k, _, l) = o.next(t0).unwrap();
+        assert_eq!(l, 0.1);
+        assert!(o.next(t0).is_none(), "nothing else wants out");
+        // while the answer is outstanding values replace each other
+        o.offer(cell("m1"), 0.2);
+        o.offer(cell("m1"), 0.3);
+        assert!(o.next(t0 + Duration::from_millis(5)).is_none());
+        o.answered(&k);
+        assert_eq!(o.next(t0 + Duration::from_millis(6)).unwrap().2, 0.3, "0.2 never goes out");
+        assert!(o.next(t0 + Duration::from_millis(7)).is_none());
+    }
+
+    #[test]
+    fn targets_do_not_wait_for_each_other_and_a_lost_answer_does_not_block() {
+        let t0 = Instant::now();
+        let mut o = Coalescer::default();
+        o.offer(cell("m1"), 0.1);
+        o.next(t0).unwrap();
+        o.offer(cell("m2"), 0.5);
+        assert_eq!(o.next(t0).unwrap().2, 0.5, "another target goes out at once");
+        o.offer(cell("m1"), 0.2);
+        assert!(o.next(t0 + Duration::from_millis(100)).is_none());
+        assert_eq!(o.next(t0 + REPLY_PATIENCE).unwrap().2, 0.2, "no answer: the next value goes anyway");
+    }
+
+    /// Against a fake Wave Link on a real socket: an idle thread sends a command at once, and
+    /// values arriving during an unanswered write collapse into the newest.
+    #[test]
+    fn session_sends_without_waiting_for_the_read_and_collapses_old_values() {
+        use std::{net::TcpListener, sync::mpsc};
+        use tungstenite::Message;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (seen_tx, seen) = mpsc::channel::<(f64, Instant)>();
+        let (answer_tx, answer) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            while let Ok(Message::Text(t)) = ws.read() {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                let result = match v["method"].as_str().unwrap() {
+                    "getApplicationInfo" => json!({ "appID": "EWL", "interfaceRevision": 2 }),
+                    "getChannels" => json!({ "channels": [] }),
+                    "getMixes" => json!({ "mixes": [] }),
+                    "setChannel" => {
+                        seen_tx.send((v["params"]["mixes"][0]["level"].as_f64().unwrap(), Instant::now())).unwrap();
+                        if answer.recv_timeout(Duration::from_secs(5)).is_err() {
+                            return;
+                        }
+                        json!({})
+                    }
+                    _ => json!({}),
+                };
+                ws.send(Message::Text(json!({ "id": v["id"], "jsonrpc": "2.0", "result": result }).to_string())).unwrap();
+            }
+        });
+        let (tx, rx) = mpsc::channel();
+        let bus = Bus::new(tx);
+        let (cmd_tx, cmds) = mpsc::channel();
+        let b2 = bus.clone();
+        std::thread::spawn(move || {
+            let mut a = WaveLinkAdapter::new(Some(port));
+            let _ = a.session(&b2, &cmds);
+        });
+        // wait until the session is connected
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(crate::adapters::Msg::Audio(AudioEvent::Matrix(_))) = rx.recv_timeout(Duration::from_millis(100)) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "no connection");
+        }
+        std::thread::sleep(Duration::from_millis(50)); // the session is idle now
+        let t0 = Instant::now();
+        cmd_tx.send(AudioCmd::SetLevel { target: cell("m1"), level: 0.25 }).unwrap();
+        let (first, at) = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(first, 0.25);
+        assert!(at.duration_since(t0) < Duration::from_millis(200), "{:?}", at.duration_since(t0));
+        // the answer is outstanding: these overwrite each other
+        for level in [0.5, 0.75] {
+            cmd_tx.send(AudioCmd::SetLevel { target: cell("m1"), level }).unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(seen.try_recv().is_err(), "nothing goes out before the answer");
+        answer_tx.send(()).unwrap();
+        let (next, _) = seen.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(next, 0.75, "the newest, 0.5 is gone");
+        answer_tx.send(()).unwrap();
     }
 }

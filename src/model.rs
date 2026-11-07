@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 pub const SLOTS: usize = 4;
 pub const DEFAULT_PORT: u16 = 47800;
 
@@ -605,11 +605,13 @@ pub struct Timing {
     pub send_interval_ms: u64,
     /// Fader readings are treated as motor travel for this long after a motor command.
     pub motor_settle_ms: u64,
+    /// Read faders and buttons on the driver's notification instead of polling (needs a restart).
+    pub fader_events: bool,
 }
 
 impl Default for Timing {
     fn default() -> Self {
-        Timing { touch_timeout_ms: 1500, send_interval_ms: 40, motor_settle_ms: 700 }
+        Timing { touch_timeout_ms: 1500, send_interval_ms: 16, motor_settle_ms: 700, fader_events: true }
     }
 }
 

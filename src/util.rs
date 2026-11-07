@@ -5,6 +5,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Lock access that survives a panic in another thread: a poisoned lock still holds consistent
 /// plain data here, and one dead thread must not take the others down with it.
+/// The threads on the way from a fader to Wave Link are short and rarely busy; under a full CPU
+/// (a game) they must not wait behind it (measured, ARCHITEKTUR.md).
+pub fn raise_thread_priority() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
+    unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
+}
+
 pub trait LockExt<T> {
     fn lock_ok(&self) -> MutexGuard<'_, T>;
 }

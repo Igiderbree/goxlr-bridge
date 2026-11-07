@@ -243,6 +243,43 @@ async fn power_simulate(State(st): State<Arc<Shared>>, Json(body): Json<Value>) 
     Ok(Json(json!({ "ok": true, "dark": st.power.is_dark() })))
 }
 
+async fn latency_get() -> Json<Value> {
+    Json(crate::latency::report())
+}
+
+/// `{"action":"start"}` measures everything from now on (a hand on the faders), `stop` ends it.
+async fn latency_post(Json(body): Json<Value>) -> Api<Json<Value>> {
+    match body["action"].as_str() {
+        Some("start") => crate::latency::start(),
+        Some("stop") => crate::latency::stop(),
+        _ => return Err(invalid(vec!["action: start oder stop".into()])),
+    }
+    Ok(Json(crate::latency::report()))
+}
+
+/// Measurement without a hand: the motor moves one fader in small steps, its readings go the
+/// normal way to Wave Link; afterwards level and fader are back where they were.
+async fn latency_run(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    const STEP_MS: u64 = 200;
+    let slot = body["slot"].as_u64().unwrap_or(99) as usize;
+    let seconds = body["seconds"].as_u64().unwrap_or(6).clamp(1, 15);
+    let delta = body["delta"].as_u64().unwrap_or(12).clamp(4, 30) as i32;
+    let (reply, rx) = mpsc::channel();
+    let _ = st.tx.send(Msg::LatencyBegin { slot, reply });
+    let begin = tokio::task::spawn_blocking(move || rx.recv_timeout(Duration::from_secs(2))).await.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    let start = begin.map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?.map_err(|e| err(StatusCode::CONFLICT, e))? as i32;
+    let far = if start + delta <= 255 { start + delta } else { start - delta };
+    crate::latency::start();
+    for i in 0..(seconds * 1000 / STEP_MS) {
+        let value = if i % 2 == 0 { far } else { start } as u8;
+        let _ = st.tx.send(Msg::LatencyMotor { slot, value });
+        tokio::time::sleep(Duration::from_millis(STEP_MS)).await;
+    }
+    crate::latency::stop();
+    let _ = st.tx.send(Msg::LatencyEnd);
+    Ok(Json(crate::latency::report()))
+}
+
 async fn actions() -> Json<Value> {
     Json(registry())
 }
@@ -489,6 +526,8 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/actions", get(actions).post(post_action))
         .route("/api/target/state", post(target_state))
         .route("/api/power/simulate", post(power_simulate))
+        .route("/api/latency", get(latency_get).post(latency_post))
+        .route("/api/latency/run", post(latency_run))
         .route("/api/backups", get(backups))
         .route("/api/backups/:name/restore", post(restore_backup))
         .route("/api/device/apply", post(device_apply))

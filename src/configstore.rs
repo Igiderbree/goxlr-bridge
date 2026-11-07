@@ -70,6 +70,14 @@ pub fn migrate(mut v: Value) -> Result<Value> {
                 }
                 v["schema_version"] = Value::from(2);
             }
+            // the old default send interval of 40 ms was the slowest stage of the fader path; a
+            // value the user chose stays
+            2 => {
+                if v["timing"]["send_interval_ms"] == 40 {
+                    v["timing"]["send_interval_ms"] = Value::from(16);
+                }
+                v["schema_version"] = Value::from(3);
+            }
             _ => unreachable!("missing migration for schema {version}"),
         }
         version += 1;
@@ -250,12 +258,21 @@ mod tests {
     }
 
     #[test]
+    fn schema_2_replaces_only_the_old_default_send_interval() {
+        let old = parse(r#"{"schema_version":2,"timing":{"touch_timeout_ms":1500,"send_interval_ms":40,"motor_settle_ms":700}}"#).unwrap();
+        assert_eq!(old.timing.send_interval_ms, 16);
+        assert!(old.timing.fader_events);
+        let chosen = parse(r#"{"schema_version":2,"timing":{"touch_timeout_ms":1500,"send_interval_ms":25,"motor_settle_ms":700}}"#).unwrap();
+        assert_eq!(chosen.timing.send_interval_ms, 25, "a value the user chose stays");
+    }
+
+    #[test]
     fn schema_1_moves_the_free_routing_into_the_fixed_layout() {
         let v1 = r#"{"schema_version":1,"device":{"mic":{"type":"dynamic","gain":50},
             "routing":{"mic":["headphones","chat_mic"],"system":["headphones","line_out"],"line_in":["broadcast"]},
             "volumes":{"headphones":100,"line_out":70,"line_in":150},"faders":["line_in","console","sample","music"]}}"#;
         let cfg = parse(v1).unwrap();
-        assert_eq!(cfg.schema_version, 2);
+        assert_eq!(cfg.schema_version, SCHEMA_VERSION);
         assert!(cfg.device.routing.is_empty(), "the routing is derived now");
         assert_eq!(cfg.device.faders, crate::belegung::FADERS.map(String::from));
         assert!(cfg.device.io.line_in.enabled && cfg.device.io.line_in.volume == 150);

@@ -27,6 +27,8 @@ type FnProps = unsafe extern "C" fn(u32, *mut u8) -> u32;
 type FnReqOut = unsafe extern "C" fn(u32, u32, u32, u32, u32, u16, u16, *const u8, *mut u8, u32) -> u32;
 type FnReqIn = unsafe extern "C" fn(u32, u32, u32, u32, u32, u16, u16, *mut u8, *mut u8, u32) -> u32;
 type FnStatus = unsafe extern "C" fn(u32) -> *const std::ffi::c_char;
+type FnRegisterNotification = unsafe extern "C" fn(u32, u32, *mut std::ffi::c_void, u32) -> u32;
+type FnReadNotification = unsafe extern "C" fn(u32, *const u32, *mut u8, u32, *mut u32) -> u32;
 
 pub struct Api {
     _lib: Library,
@@ -39,6 +41,8 @@ pub struct Api {
     req_out: FnReqOut,
     req_in: FnReqIn,
     status_str: FnStatus,
+    register_notification: FnRegisterNotification,
+    read_notification: FnReadNotification,
 }
 
 #[derive(Debug, Clone)]
@@ -101,6 +105,8 @@ impl Api {
                 req_out: sym!("TUSBAUDIO_ClassVendorRequestOut", FnReqOut),
                 req_in: sym!("TUSBAUDIO_ClassVendorRequestIn", FnReqIn),
                 status_str: sym!("TUSBAUDIO_StatusCodeStringA", FnStatus),
+                register_notification: sym!("TUSBAUDIO_RegisterDeviceNotification", FnRegisterNotification),
+                read_notification: sym!("TUSBAUDIO_ReadDeviceNotification", FnReadNotification),
                 _lib: lib,
             };
             Ok(api)
@@ -170,6 +176,19 @@ impl Handle<'_> {
         let vid = i32::from_le_bytes(buf[0..4].try_into().unwrap());
         let pid = i32::from_le_bytes(buf[4..8].try_into().unwrap());
         Ok((vid as u16, pid as u16))
+    }
+
+    /// The driver signals `event` for every notification of this device (all categories).
+    pub fn register_notification(&self, event: *mut std::ffi::c_void) -> Result<()> {
+        self.api.check("RegisterDeviceNotification", unsafe { (self.api.register_notification)(self.handle, u32::MAX, event, 0) })
+    }
+
+    /// The next queued notification; None once the driver reports the queue empty.
+    pub fn read_notification<'b>(&self, buf: &'b mut [u8]) -> Option<&'b [u8]> {
+        let reserved = 0u32; // the reference passes a pointer to 0, its meaning is not documented
+        let mut len = 0u32;
+        let rc = unsafe { (self.api.read_notification)(self.handle, &reserved, buf.as_mut_ptr(), buf.len() as u32, &mut len) };
+        (rc == 0).then(|| &buf[..(len as usize).min(buf.len())])
     }
 
     /// Vendor request, device -> host, recipient interface. Returns the data and the raw

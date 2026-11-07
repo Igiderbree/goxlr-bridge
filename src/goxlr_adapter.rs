@@ -21,6 +21,12 @@ const VID_GOXLR: u16 = 0x1220;
 const PIDS: [u16; 2] = [0x8fe0, 0x8fe4];
 const POLL: Duration = Duration::from_millis(15);
 const LEVEL_EVERY: Duration = Duration::from_millis(200);
+/// With notifications: the loop still runs this often for commands and display steps.
+const IDLE_WAIT: Duration = Duration::from_millis(10);
+/// Safety read in case a notification got lost.
+const FALLBACK_READ: Duration = Duration::from_millis(100);
+/// This many changes in a row found only by the safety read end the use of notifications.
+const MAX_MISSED: u32 = 3;
 /// More real resets than this within RESET_WINDOW end the session (reconnect with backoff)
 /// instead of rewriting everything over and over.
 const MAX_RESETS: usize = 3;
@@ -76,6 +82,7 @@ const PROBE_STYLES: [(u8, u8); 3] = [(1, 0), (0, 0), (0, 1)];
 pub struct GoxlrAdapter {
     probe: Option<Probe>,
     device: DeviceConfig,
+    fader_events: bool,
     pipe: Arc<ipc::Shared>,
     shown: Shown,
     job: VecDeque<Step>,
@@ -93,10 +100,11 @@ pub struct GoxlrAdapter {
 }
 
 impl GoxlrAdapter {
-    pub fn new(device: DeviceConfig, pipe: Arc<ipc::Shared>, power: Arc<crate::power::PowerGate>) -> Self {
+    pub fn new(device: DeviceConfig, fader_events: bool, pipe: Arc<ipc::Shared>, power: Arc<crate::power::PowerGate>) -> Self {
         GoxlrAdapter {
             probe: None,
             device,
+            fader_events,
             pipe,
             shown: Shown::default(),
             job: VecDeque::new(),
@@ -289,6 +297,7 @@ impl ControllerDevice for GoxlrAdapter {
     }
 
     fn session(&mut self, bus: &Bus, cmds: &Receiver<ControllerCmd>) -> Result<()> {
+        crate::util::raise_thread_priority();
         bus.controller(ControllerEvent::State(ConnState::Connecting));
         self.pipe.update(|s| s.status = "connecting".into());
         // commands queued while disconnected are stale; keep only the newest device config
@@ -307,6 +316,13 @@ impl ControllerDevice for GoxlrAdapter {
         let api = tusb::Api::load()?;
         let index = find_goxlr(&api)?;
         let mut x = Goxlr::new(api.open_index(index)?, true);
+        let notifier = match crate::notify::Notifier::start(index) {
+            Ok(n) => Some(n),
+            Err(e) => {
+                bus.log(LogLevel::Warn, format!("GoXLR: Treiber-Benachrichtigung nicht verfügbar: {e:#}"));
+                None
+            }
+        };
         let _active = Active::new(&bus.beats);
         bus.beats.beat(Thread::Goxlr, "Initialisierung");
         x.full_init()?;
@@ -337,12 +353,61 @@ impl ControllerDevice for GoxlrAdapter {
         let connected_at = Instant::now();
         let mut rewrites: Vec<Duration> = REWRITE_AFTER_CONNECT.to_vec();
         bus.controller(ControllerEvent::State(ConnState::Connected));
+        let mut use_events = self.fader_events && notifier.is_some();
+        let mut last_read = Instant::now();
+        let mut missed = 0u32;
+        bus.log(LogLevel::Info, if use_events { "GoXLR: Fader und Tasten werden per Treiber-Benachrichtigung gelesen" } else { "GoXLR: Fader und Tasten werden regelmäßig abgefragt" });
 
         loop {
             if bus.stopped() {
                 return Ok(());
             }
             self.power_step(&mut x, bus, new_format, &faders, last.volumes)?;
+            // ---- control state, first: a fader must not wait behind a display write
+            bus.beats.beat(Thread::Goxlr, "Abfrage");
+            let notified = notifier.as_ref().and_then(|n| n.state.take_input());
+            if notified.is_some() || !use_events || last_read.elapsed() >= FALLBACK_READ {
+                let read_start = Instant::now();
+                let s = x.button_states()?;
+                let read_done = Instant::now();
+                last_read = read_done;
+                crate::latency::read_time(read_done - read_start);
+                if s != last {
+                    // a change only the safety read found: the notifications may have stopped
+                    if !use_events || notified.is_some() {
+                        missed = 0;
+                    } else {
+                        missed += 1;
+                        if missed >= MAX_MISSED {
+                            use_events = false;
+                            bus.log(LogLevel::Warn, "GoXLR: Treiber meldet Änderungen nicht mehr, zurück auf regelmäßiges Abfragen");
+                        }
+                    }
+                    // dark, or motor travel of dark/wake: not a hand on the fader, Wave Link stays as it is
+                    let quiet = self.dark || self.faders_quiet_until.is_some_and(|t| Instant::now() < t);
+                    for (i, (a, b)) in last.volumes.iter().zip(s.volumes).enumerate() {
+                        if *a != b && !quiet {
+                            crate::latency::fader_read(i, notified, read_start, read_done);
+                            bus.controller(ControllerEvent::FaderMoved { slot: i, value: b });
+                        }
+                    }
+                    let changed = last.buttons ^ s.buttons;
+                    for (bit, name) in BUTTON_NAMES.iter().enumerate() {
+                        if changed & (1 << bit) != 0 {
+                            bus.controller(ControllerEvent::Button { name: (*name).into(), pressed: s.buttons & (1 << bit) != 0 });
+                        }
+                    }
+                    for (i, name) in ENCODER_NAMES.iter().enumerate() {
+                        let d = s.encoders[i] as i32 - last.encoders[i] as i32;
+                        if d != 0 {
+                            bus.controller(ControllerEvent::Encoder { name: (*name).into(), delta: d });
+                        }
+                    }
+                    self.pipe.update(|st| st.controls = s.describe());
+                    last = s;
+                }
+            }
+
             bus.beats.beat(Thread::Goxlr, "Befehle");
             if std::env::var("GXB_TEST_STALL").is_ok() {
                 bus.beats.beat(Thread::Goxlr, "Testhaenger");
@@ -443,33 +508,6 @@ impl ControllerDevice for GoxlrAdapter {
             }
             log_diag(bus, &mut x);
 
-            // ---- control state
-            bus.beats.beat(Thread::Goxlr, "Abfrage");
-            let s = x.button_states()?;
-            if s != last {
-                // dark, or motor travel of dark/wake: not a hand on the fader, Wave Link stays as it is
-                let quiet = self.dark || self.faders_quiet_until.is_some_and(|t| Instant::now() < t);
-                for (i, (a, b)) in last.volumes.iter().zip(s.volumes).enumerate() {
-                    if *a != b && !quiet {
-                        bus.controller(ControllerEvent::FaderMoved { slot: i, value: b });
-                    }
-                }
-                let changed = last.buttons ^ s.buttons;
-                for (bit, name) in BUTTON_NAMES.iter().enumerate() {
-                    if changed & (1 << bit) != 0 {
-                        bus.controller(ControllerEvent::Button { name: (*name).into(), pressed: s.buttons & (1 << bit) != 0 });
-                    }
-                }
-                for (i, name) in ENCODER_NAMES.iter().enumerate() {
-                    let d = s.encoders[i] as i32 - last.encoders[i] as i32;
-                    if d != 0 {
-                        bus.controller(ControllerEvent::Encoder { name: (*name).into(), delta: d });
-                    }
-                }
-                self.pipe.update(|st| st.controls = s.describe());
-                last = s;
-            }
-
             if level_at.elapsed() >= LEVEL_EVERY {
                 level_at = Instant::now();
                 bus.beats.beat(Thread::Goxlr, "Mikropegel");
@@ -481,7 +519,10 @@ impl ControllerDevice for GoxlrAdapter {
                     level_primed = true; // first value after (re)init is stale
                 }
             }
-            sleep(POLL);
+            match notifier.as_ref().filter(|_| use_events) {
+                Some(n) => n.state.wait_input(IDLE_WAIT),
+                None => sleep(POLL),
+            }
         }
     }
 }

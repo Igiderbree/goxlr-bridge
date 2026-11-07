@@ -82,23 +82,43 @@ impl Client {
         Ok(c)
     }
 
-    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+    /// Writes a request and returns its id; the answer comes in through `read_json`.
+    pub fn send(&mut self, method: &str, params: Value) -> Result<u64> {
         let id = self.next_id;
         self.next_id += 1;
         let req = json!({ "id": id, "jsonrpc": "2.0", "method": method, "params": params });
-        self.ws.send(Message::Text(req.to_string()))?;
+        match self.ws.send(Message::Text(req.to_string())) {
+            Ok(()) => Ok(id),
+            // non-blocking socket, send buffer full: the frame is queued, `flush` finishes it
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(id),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn flush(&mut self) -> Result<()> {
+        match self.ws.flush() {
+            Ok(()) => Ok(()),
+            Err(tungstenite::Error::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    pub fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        let id = self.send(method, params)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
-            let Some(msg) = self.read_json()? else { continue };
+            let _ = self.flush();
+            let Some(msg) = self.read_json()? else {
+                std::thread::sleep(Duration::from_millis(1)); // non-blocking socket: nothing there yet
+                continue;
+            };
             if msg["id"] == id {
                 if let Some(err) = msg.get("error") {
                     bail!("{method}: rpc error {err}");
                 }
                 return Ok(msg["result"].clone());
             }
-            if msg.get("id").is_none() {
-                self.pending.push(msg);
-            }
+            self.pending.push(msg); // a notification or the answer to an earlier `send`
         }
         bail!("{method}: no response")
     }
@@ -112,6 +132,11 @@ impl Client {
             Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
             Err(e) => Err(e.into()),
         }
+    }
+
+    pub fn set_nonblocking(&mut self, on: bool) -> Result<()> {
+        self.ws.get_ref().set_nonblocking(on)?;
+        Ok(())
     }
 
     pub fn set_read_timeout(&mut self, d: Duration) -> Result<()> {
