@@ -1,6 +1,12 @@
 # ROADMAP
 
-Nicht gebaut, aber die Architektur hält dafür Platz frei (Skizzen).
+Nicht gebaut, aber die Architektur hält dafür Platz frei (Skizzen). Aktueller Stand: `STATUS.md`.
+
+## Nicht mehr verfolgt
+Entscheidung des Nutzers (November 2026). Vorhandener Code bleibt.
+- OpenDeck und Stream-Deck-Plugins auf GoXLR-Tasten
+- Home Assistant / MQTT
+- Line Out und Console: gebaut, vorerst nicht genutzt
 
 ## Profile
 Sätze von Gruppen + Tasten-/Encoder-Belegung ("Gaming", "Stream"). `Config` bekommt `profiles: {name: ProfileData}` und
@@ -19,9 +25,8 @@ oder neuere Wave-Link-Version). Alternativ: Mikropegel des GoXLR (`GetMicrophone
 `Action::Macro{steps:[Action]}` und `Action::Scene{id}` (Szene = Menge von Pegeln/Mutes, die per `AudioCmd` gesetzt werden). Die Registry
 (`api::registry`) beschreibt Parameter bereits generisch; das UI braucht nur einen Listen-Editor.
 
-## Home Assistant / MQTT, OBS WebSocket
-Weitere Frontends/Adapter am Bus: MQTT-Client veröffentlicht den Snapshot und nimmt Actions an (`Msg::Action`); OBS-Adapter als zusätzliche
-`AudioBackend`-ähnliche Senke (Szenenwechsel -> `group.select`).
+## OBS WebSocket
+OBS-Adapter als zusätzliche `AudioBackend`-ähnliche Senke am Bus (Szenenwechsel -> `group.select`).
 
 ## Soundboard / Sampler-Pads -> Wave-Link-Soundboard
 Pads (`SamplerTopLeft` ... `SamplerBottomRight`) als Buttons mit neuer Action `soundboard.play{id}`; Wave Link 3 bietet dafür eine API, die noch
