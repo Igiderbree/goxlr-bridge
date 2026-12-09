@@ -9,3 +9,6 @@ config.toml
 backups/
 logs/
 *.zip
+
+# installer output
+installer/Output/

@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    # bash bricht beim ersten fehlgeschlagenen Befehl ab (pwsh prüft nur den letzten)
+    shell: bash
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Web (Tests, Typprüfung, Build)
+        working-directory: web
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Stream Deck (Tests)
+        working-directory: streamdeck
+        run: |
+          npm ci
+          npm test
+
+      - name: Rust (Tests, Release-Build)
+        run: |
+          cargo test --locked
+          cargo build --release --locked

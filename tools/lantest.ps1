@@ -1,5 +1,8 @@
 # Live-Test des Netzwerkzugriffs ohne Gerät. Vorher: Ordner mit eigener config.json (api.port=47810, network.port=47811),
-# 'goxlr-bridge serve-only --config <ordner>\config.json' starten. Passwörter siehe unten (nur Testordner!). Eigene LAN-IP unten anpassen.
+# 'goxlr-bridge serve-only --config <ordner>\config.json' starten. Passwörter siehe unten (nur Testordner!).
+# Aufruf: powershell -File tools\lantest.ps1 -LanIp <eigene LAN-IP>; ohne Angabe wird die erste private IPv4-Adresse genommen.
+param([string]$LanIp)
+if (-not $LanIp) { $LanIp = (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -match '^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)' } | Select-Object -First 1).IPAddress }
 $d="$env:TEMP\gxb-lantest"
 $tok=(Get-Content "$d\config.json" -Raw | ConvertFrom-Json).api.token
 $L=@{Authorization="Bearer $tok"}; $base="http://127.0.0.1:47810"
@@ -9,7 +12,7 @@ function Rq($m,$u,$b,$h){ try{ $a=@{Method=$m;Uri=$u;Headers=$h;UseBasicParsing=
 Start-Sleep 7
 $n=(Rq GET "$base/api/network" $null $L).B | ConvertFrom-Json
 "listening: $($n.listening -join ',') errors: $($n.errors)"
-$lan="http://<LAN-IP>:47811"
+$lan="http://${LanIp}:47811"
 "anon UI:        " + (Rq GET "$lan/" $null @{}).S
 "anon state:     " + (Rq GET "$lan/api/state" $null @{}).S
 "bearer on LAN (must fail): " + (Rq GET "$lan/api/state" $null $L).S

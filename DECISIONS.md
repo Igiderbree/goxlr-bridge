@@ -291,3 +291,10 @@ Auf dem PC ist Smart App Control aktiv, die Bridge ist unsigniert. Am 2026-11-07
 
 Einspielen deshalb so: alte Datei umbenennen, bauen, Bridge tauschen, und die alte Datei erst löschen, wenn die neue läuft; sonst die alte wieder starten. So läuft die Bridge während des Bauens weiter.
 
+## D38 GitHub und Installer
+
+Vorbereitet für ein GitHub-Repository: persönliche Pfade und die LAN-IP aus den Dateien entfernt (`MORGEN.md` nennt `<Projektordner>`, `tools/lantest.ps1` nimmt die IP als Parameter), `LICENSE` (MIT) und `THIRD_PARTY.md` (goxlr-utility nur als Referenz, sdpi-components, Marken). Geheimes bleibt per `.gitignore` draußen: `config.json` (API-Token, Passwort-Hashes), `backups/`, `logs/`, `.snapshots/`. Die E-Mail-Adresse in den bisherigen Commits ist unverändert; ein Umschreiben der Historie nur auf ausdrücklichen Wunsch.
+
+Installer mit Inno Setup 6 (`installer/`): nur für den Benutzer, ohne Admin-Rechte, nach `%LOCALAPPDATA%\Programs\GoXLR Bridge`. Er beendet eine laufende Bridge wie das Tray-Menü (WM_COMMAND „Beenden“ an `GoxlrBridgeTray`, erst danach taskkill), legt optional denselben Autostart-Eintrag an wie die Weboberfläche und lässt Konfiguration, Backups und Logs bei Update und Deinstallation stehen. Kein Treiber, keine Firewall-Regel. Gebaut wird in einem eigenen Zielordner (`target/installer`), damit eine laufende Bridge nicht stört. CI (`.github/workflows/ci.yml`) testet jeden Push; ein Tag `v*` baut das Setup und legt einen Release-Entwurf an.
+
+Setup und exe sind unsigniert: SmartScreen fragt nach, Smart App Control kann sie blockieren (D37). Für die eigene Installation des Nutzers bleibt der Projektordner maßgeblich.

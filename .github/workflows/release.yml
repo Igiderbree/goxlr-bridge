@@ -1,0 +1,56 @@
+name: Release
+
+# Ein Tag wie v0.2.0 baut das Setup und legt ein Release als Entwurf an (erst nach Prüfung veröffentlichen).
+# Von Hand gestartet (workflow_dispatch) entsteht nur das Setup als Download unter "Artifacts" des Laufs.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Tag passt zur Version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          [ "v$v" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME passt nicht zu Cargo.toml ($v)"; exit 1; }
+
+      - name: Tests
+        shell: bash
+        run: |
+          cargo test --locked
+          (cd web && npm ci && npm test)
+          (cd streamdeck && npm ci && npm test)
+
+      - name: Inno Setup bereitstellen
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Setup bauen
+        shell: pwsh
+        run: ./installer/build.ps1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setup
+          path: installer/Output/*.exe
+
+      - name: Release-Entwurf
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" installer/Output/*.exe --draft --title "$GITHUB_REF_NAME" --generate-notes
