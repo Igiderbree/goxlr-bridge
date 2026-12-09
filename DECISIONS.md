@@ -298,3 +298,9 @@ Vorbereitet für ein GitHub-Repository: persönliche Pfade und die LAN-IP aus de
 Installer mit Inno Setup 6 (`installer/`): nur für den Benutzer, ohne Admin-Rechte, nach `%LOCALAPPDATA%\Programs\GoXLR Bridge`. Er beendet eine laufende Bridge wie das Tray-Menü (WM_COMMAND „Beenden“ an `GoxlrBridgeTray`, erst danach taskkill), legt optional denselben Autostart-Eintrag an wie die Weboberfläche und lässt Konfiguration, Backups und Logs bei Update und Deinstallation stehen. Kein Treiber, keine Firewall-Regel. Gebaut wird in einem eigenen Zielordner (`target/installer`), damit eine laufende Bridge nicht stört. CI (`.github/workflows/ci.yml`) testet jeden Push; ein Tag `v*` baut das Setup und legt einen Release-Entwurf an.
 
 Setup und exe sind unsigniert: SmartScreen fragt nach, Smart App Control kann sie blockieren (D37). Für die eigene Installation des Nutzers bleibt der Projektordner maßgeblich.
+
+## D39 Update-Benachrichtigung
+
+Die Bridge fragt einmal am Tag (erstmals 90 s nach dem Start, nach einem Fehler alle 3 h) `https://api.github.com/repos/Igiderbree/goxlr-bridge/releases/latest` ab, über WinHTTP mit Systemproxy und Windows-Zertifikaten, ohne neue Abhängigkeit. Gesendet wird nur die Anfrage mit `User-Agent: goxlr-bridge/<version>`, keine Daten über Nutzer oder Gerät. Das Repository kommt aus `repository` in `Cargo.toml`; leer heißt keine Prüfung.
+
+Nichts wird heruntergeladen oder installiert. Eine neuere veröffentlichte Version (Entwürfe und private Repositories zählen nicht) meldet die Bridge einmal als Windows-Benachrichtigung (gemerkt in `updates.notified`), im Tray-Menü, als Hinweis in der lokalen Weboberfläche (ausblendbar bis zur nächsten Version) und auf der Seite System. Abschaltbar dort (`updates.check`, Standard an). `/api/update` ist nur lokal; ein Konfigurations-Upload ändert `updates` nicht. Geöffnet werden nur Adressen auf `https://github.com/`.

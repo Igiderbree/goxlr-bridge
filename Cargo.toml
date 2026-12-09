@@ -3,6 +3,9 @@ name = "goxlr-bridge"
 version = "0.1.0"
 edition = "2021"
 description = "GoXLR controller bridge for Elgato Wave Link 3 (uses the TC-Helicon driver DLL)"
+license = "MIT"
+# GitHub repository: the update check asks its latest release (src/update.rs); empty = no check
+repository = "https://github.com/Igiderbree/goxlr-bridge"
 
 [dependencies]
 anyhow = "1"
@@ -33,6 +36,7 @@ features = [
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
+    "Win32_Networking_WinHttp",
     "Win32_Graphics_Gdi",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Shell",

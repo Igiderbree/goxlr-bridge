@@ -599,6 +599,22 @@ impl Default for NetworkConfig {
     }
 }
 
+/// Changed only through /api/update (kept on config uploads).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UpdatesConfig {
+    /// Ask GitHub once a day whether a newer version is published.
+    pub check: bool,
+    /// Version the tray already announced (announced once, not at every start).
+    pub notified: String,
+}
+
+impl Default for UpdatesConfig {
+    fn default() -> Self {
+        UpdatesConfig { check: true, notified: String::new() }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Timing {
@@ -751,6 +767,8 @@ pub struct Config {
     pub led_templates: Vec<LedTemplate>,
     /// Colours of buttons, encoders, scribble backlights and logo (DECISIONS D34).
     pub lighting: Lighting,
+    /// Update check against GitHub releases (DECISIONS D39).
+    pub updates: UpdatesConfig,
     /// Internal: default groups were filled from the Wave Link matrix once.
     pub autofill_done: bool,
     /// Internal: monitoring channel/mix names were preset from the matrix once.
@@ -784,6 +802,7 @@ impl Default for Config {
             network: NetworkConfig::default(),
             led_templates: Vec::new(),
             lighting: Lighting::default(),
+            updates: UpdatesConfig::default(),
             autofill_done: false,
             monitoring_autofilled: false,
         }

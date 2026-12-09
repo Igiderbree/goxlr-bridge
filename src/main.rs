@@ -29,6 +29,7 @@ mod protocol;
 mod setup;
 mod tray;
 mod tusb;
+mod update;
 mod util;
 mod wavelink;
 mod wl_adapter;

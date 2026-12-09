@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type LatencyReport, type SystemInfo, type VersionInfo } from '../api';
+import { api, errorLines, EXPORT_URL, type BackupInfo, type Config, type LatencyReport, type SystemInfo, type UpdateInfo, type VersionInfo } from '../api';
 import { confirmDialog } from '../components/Dialog';
 import { ErrorList, PageHeader } from '../components/ui';
 import { NetworkSection } from './Network';
@@ -81,6 +81,44 @@ function LatencySection() {
           </tbody>
         </table>
       )}
+    </section>
+  );
+}
+
+function UpdateSection() {
+  const [u, setU] = useState<UpdateInfo | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = () => api.update().then(setU).catch(() => setU(null));
+  useEffect(() => { void load(); }, []);
+  async function change(body: { check?: boolean; now?: boolean }) {
+    setBusy(true);
+    try {
+      setU(await api.setUpdate(body));
+      // die Prüfung läuft im Hintergrund; das Ergebnis kurz danach abholen
+      if (body.now || body.check) for (const ms of [1500, 4000, 10000]) setTimeout(() => void load(), ms);
+    } catch (e) { notify(errorLines(e)[0] ?? 'Fehler'); }
+    setBusy(false);
+  }
+  const checked = u?.checked_at ? new Date(u.checked_at * 1000).toLocaleString('de-DE') : null;
+  return (
+    <section class="panel">
+      <h2>Updates</h2>
+      <label class="check field">
+        <input type="checkbox" checked={u?.check ?? false} disabled={!u || busy} onChange={(e) => void change({ check: (e.target as HTMLInputElement).checked })} />
+        Täglich nach neuen Versionen suchen
+      </label>
+      <p class="hint">Fragt einmal am Tag bei GitHub nach der neuesten veröffentlichten Version. Es wird nichts heruntergeladen oder installiert; eine neue Version meldet die Bridge einmal unten rechts und hier.</p>
+      <dl class="kv">
+        <dt>Installiert</dt><dd>{u?.current ?? '–'}</dd>
+        <dt>Neueste</dt><dd>{u?.latest ?? (u?.repo ? 'noch keine veröffentlicht' : '–')}</dd>
+        <dt>Zuletzt geprüft</dt><dd>{checked ?? '–'}</dd>
+      </dl>
+      {u && !u.repo && <p class="hint">In dieser Fassung ist kein GitHub-Repository eingetragen, die Prüfung ist deshalb aus.</p>}
+      {u?.error && u.repo && <p class="hint">Letzte Prüfung fehlgeschlagen: {u.error}</p>}
+      <div class="row">
+        {u?.available && u.url && <a class="btn primary" href={u.url} target="_blank" rel="noopener noreferrer">Version {u.latest} herunterladen</a>}
+        <button type="button" disabled={!u?.repo || busy} onClick={() => void change({ now: true })}>Jetzt prüfen</button>
+      </div>
     </section>
   );
 }
@@ -177,6 +215,7 @@ export function SystemView() {
           <div style={{ marginTop: '8px' }}><ErrorList lines={importErr} title="Import fehlgeschlagen" /></div>
         </section>
       </div>
+      <UpdateSection />
       <NetworkSection />
       <section class="panel">
         <h2>Backups</h2>

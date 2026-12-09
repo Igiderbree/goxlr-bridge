@@ -445,6 +445,8 @@ mod tests {
             ("POST", "/api/backups/config-20261024-031500.json/restore"),
             ("POST", "/api/system/autostart"),
             ("GET", "/api/system"),
+            ("GET", "/api/update"),
+            ("POST", "/api/update"),
             ("GET", "/api/network"),
             ("PUT", "/api/network"),
             ("POST", "/api/network/password"),

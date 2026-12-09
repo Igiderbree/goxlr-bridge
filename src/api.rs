@@ -159,6 +159,8 @@ async fn put_config(State(st): State<Arc<Shared>>, Extension(principal): Extensi
     let current = st.config.read_ok().clone();
     // network access settings and password hashes change only through /api/network* (local), never through a config upload
     cfg.network = current.network.clone();
+    // the update switch changes only through /api/update (the web UI's config type does not carry it)
+    cfg.updates = current.updates.clone();
     if !matches!(principal, Principal::Local) {
         cfg.api = current.api.clone(); // a network admin cannot touch the local port or the Stream Deck token
     }
@@ -437,6 +439,37 @@ async fn set_autostart(State(_st): State<Arc<Shared>>, Json(body): Json<Value>) 
     Ok(Json(json!({ "ok": true, "autostart": { "enabled": crate::autostart::enabled() } })))
 }
 
+fn update_json(st: &Shared) -> Value {
+    let mut v = serde_json::to_value(&*st.update.lock_ok()).unwrap_or_default();
+    v["check"] = json!(st.config.read_ok().updates.check);
+    v
+}
+
+async fn get_update(State(st): State<Arc<Shared>>) -> Json<Value> {
+    Json(update_json(&st))
+}
+
+/// `{ "check": bool }` switches the daily check; `{ "now": true }` checks right away (in the background).
+async fn post_update(State(st): State<Arc<Shared>>, Json(body): Json<Value>) -> Api<Json<Value>> {
+    let mut wake = body["now"].as_bool() == Some(true);
+    if let Some(check) = body["check"].as_bool() {
+        let mut cfg = st.config.read_ok().clone();
+        if cfg.updates.check != check {
+            cfg.updates.check = check;
+            wake |= check;
+            st.store.save(&cfg).map_err(|e| err(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+            *st.config.write_ok() = cfg.clone();
+            let _ = st.tx.send(Msg::SetConfig(Box::new(cfg)));
+        }
+    }
+    if wake {
+        if let Some(tx) = st.update_wake.lock_ok().as_ref() {
+            let _ = tx.send(());
+        }
+    }
+    Ok(Json(update_json(&st)))
+}
+
 // ------------------------------------------------------------------ websocket
 
 async fn ws_upgrade(State(st): State<Arc<Shared>>, Extension(p): Extension<Principal>, ws: WebSocketUpgrade) -> Response {
@@ -563,6 +596,7 @@ fn routes() -> Router<Arc<Shared>> {
         .route("/api/streamdeck/plugin", get(streamdeck_plugin))
         .route("/api/system", get(system))
         .route("/api/system/autostart", post(set_autostart))
+        .route("/api/update", get(get_update).post(post_update))
         .route("/api/session", get(api_net::session_get))
         .route("/api/login", post(api_net::login))
         .route("/api/logout", post(api_net::logout))

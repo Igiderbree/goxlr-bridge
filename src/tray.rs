@@ -10,7 +10,7 @@ use std::sync::{atomic::Ordering, Arc, OnceLock};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateBitmap, CreateDIBSection, DeleteObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Shell::{ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW};
+use windows_sys::Win32::UI::Shell::{ShellExecuteW, Shell_NotifyIconW, NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIN_BALLOONUSERCLICK, NOTIFYICONDATAW};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
@@ -20,6 +20,7 @@ use crate::power::{self, PowerEvent};
 const WM_TRAY: u32 = WM_APP + 1;
 const ID_OPEN: usize = 1;
 const ID_QUIT: usize = 2;
+const ID_UPDATE: usize = 3;
 const TIMER: usize = 1;
 
 struct Ctx {
@@ -111,6 +112,50 @@ fn notify(hwnd: HWND, op: u32, icon: HICON, tip: &str) -> bool {
     }
 }
 
+fn copy_w<const N: usize>(dst: &mut [u16; N], text: &str) {
+    let t: Vec<u16> = text.encode_utf16().take(N - 1).collect();
+    *dst = [0; N];
+    dst[..t.len()].copy_from_slice(&t);
+}
+
+/// Release page of the newest version, while one is available (tray menu and balloon click).
+static UPDATE_URL: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// A newer version the tray has not announced yet: one Windows notification, then remembered in
+/// the config (`updates.notified`) so it does not come back at every start.
+fn announce_update(hwnd: HWND, c: &Ctx) {
+    let (available, announce) = {
+        let mut u = c.shared.update.lock_ok();
+        let available = if u.available { u.latest.clone().zip(u.url.clone()) } else { None };
+        (available, u.announce.take())
+    };
+    *UPDATE_URL.lock_ok() = available;
+    let Some((version, _)) = announce else { return };
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_INFO;
+        nid.dwInfoFlags = NIIF_INFO;
+        copy_w(&mut nid.szInfoTitle, &format!("GoXLR Bridge {version} ist verfügbar"));
+        copy_w(&mut nid.szInfo, &format!("Installiert ist {}. Klicken öffnet die Download-Seite.", env!("CARGO_PKG_VERSION")));
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+    let mut cfg = c.shared.config.read_ok().clone();
+    cfg.updates.notified = version;
+    if c.shared.store.save(&cfg).is_ok() {
+        *c.shared.config.write_ok() = cfg.clone();
+        let _ = c.shared.tx.send(crate::adapters::Msg::SetConfig(Box::new(cfg)));
+    }
+}
+
+fn open_url(url: &str) {
+    if url.starts_with("https://github.com/") {
+        unsafe { ShellExecuteW(std::ptr::null_mut(), w("open").as_ptr(), w(url).as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
+    }
+}
+
 fn open_ui(port: u16) {
     let url = w(&format!("http://127.0.0.1:{port}/"));
     unsafe { ShellExecuteW(std::ptr::null_mut(), w("open").as_ptr(), url.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL) };
@@ -123,6 +168,9 @@ fn show_menu(hwnd: HWND, c: &Ctx) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, w(&tip.replace('\n', " | ")).as_ptr());
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, ID_OPEN, w("Weboberfläche öffnen").as_ptr());
+        if let Some((version, _)) = UPDATE_URL.lock_ok().as_ref() {
+            AppendMenuW(menu, MF_STRING, ID_UPDATE, w(&format!("Version {version} herunterladen …")).as_ptr());
+        }
         AppendMenuW(menu, MF_STRING, ID_QUIT, w("Beenden").as_ptr());
         let mut pt = POINT { x: 0, y: 0 };
         GetCursorPos(&mut pt);
@@ -154,6 +202,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 match (lparam & 0xFFFF) as u32 {
                     WM_LBUTTONUP => open_ui(c.port),
                     WM_RBUTTONUP => show_menu(hwnd, c),
+                    NIN_BALLOONUSERCLICK => {
+                        if let Some((_, url)) = UPDATE_URL.lock_ok().clone() {
+                            open_url(&url);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -161,6 +214,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER => {
             refresh(hwnd, false);
+            if let Some(c) = CTX.get() {
+                announce_update(hwnd, c);
+            }
             0
         }
         // ---- power and session events (power.rs): darkening goes first and returns quickly
@@ -222,6 +278,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 ID_OPEN => {
                     if let Some(c) = CTX.get() {
                         open_ui(c.port);
+                    }
+                }
+                ID_UPDATE => {
+                    if let Some((_, url)) = UPDATE_URL.lock_ok().clone() {
+                        open_url(&url);
                     }
                 }
                 ID_QUIT => {

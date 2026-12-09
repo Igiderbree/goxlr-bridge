@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'preact/hooks';
+import { api, type UpdateInfo } from './api';
 import { ConfirmHost } from './components/Dialog';
 import { LoginView } from './components/Login';
 import { ErrorList, LocalOnly, Lock, Status, ViewOnlyNotice } from './components/ui';
@@ -12,6 +13,31 @@ import { GroupsView } from './views/Groups';
 import { OverviewView } from './views/Overview';
 import { StreamDeckView } from './views/StreamDeck';
 import { SystemView } from './views/System';
+
+/** Hinweis auf eine neue Version (nur lokal; /api/update ist im Netzwerk gesperrt). Ausblenden gilt bis zur nächsten Version. */
+function UpdateNotice({ active }: { active: boolean }) {
+  const [u, setU] = useState<UpdateInfo | null>(null);
+  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem('gxb-update-hidden'); } catch { return null; } });
+  useEffect(() => {
+    if (!active) return;
+    const load = () => api.update().then(setU).catch(() => {});
+    void load();
+    const t = setInterval(() => void load(), 6 * 3600 * 1000);
+    return () => clearInterval(t);
+  }, [active]);
+  if (!u?.available || !u.latest || !u.url || hidden === u.latest) return null;
+  const latest = u.latest;
+  const hide = () => { try { localStorage.setItem('gxb-update-hidden', latest); } catch { /* egal */ } setHidden(latest); };
+  return (
+    <div class="alert alert-info" role="status">
+      <strong>Version {latest} ist verfügbar</strong> (installiert: {u.current}).
+      <span class="alert-actions">
+        <a class="btn primary" href={u.url} target="_blank" rel="noopener noreferrer">Download-Seite öffnen</a>
+        <button type="button" onClick={hide}>Ausblenden</button>
+      </span>
+    </div>
+  );
+}
 
 const ROUTES = [
   { id: 'uebersicht', label: 'Übersicht', short: 'Übersicht', selfLock: true, view: OverviewView },
@@ -82,6 +108,7 @@ export function App() {
       </nav>
       <main class="main">
         {viewer && <ViewOnlyNotice />}
+        <UpdateNotice active={s.session.local && s.ws === 'open'} />
         {unreachable && (
           <div class="alert alert-warn" role="status">
             <strong>Bridge nicht erreichbar.</strong> Die Anzeige zeigt den letzten bekannten Stand. Die Verbindung wird automatisch erneut aufgebaut.

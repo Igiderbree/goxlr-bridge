@@ -300,3 +300,8 @@ Tasten, Encoder, Stream Deck und Weboberfläche können Wave-Link-Ziele direkt s
 - Beim Aufwachen: Konfiguration neu schreiben (`device.reapply`), Wave Link neu verbinden, Anzeige vollständig neu schreiben; nach Entsperren/Bildschirm an nur die Anzeige.
 - `POST /api/power/simulate` `{"event":"suspend|resume|end_session|lock|unlock|display_off|display_on"}` (nur lokal): führt genau das aus, was die Bridge bei diesem Windows-Ereignis tut, ohne den PC schlafen zu legen. `end_session` dunkelt nur ab (beendet nichts). Antwort `{"ok":true,"dark":bool}`.
 - Log: „<Anlass>: GoXLR abgedunkelt in N ms, Ersatzsignal gestoppt“, „<Anlass>: Anzeige wird wiederhergestellt“, „Nach dem Standby: …“, beim Herunterfahren „Windows beendet die Sitzung: Aufräumen fertig nach N ms“.
+
+## Updates (nur lokal)
+
+- `GET /api/update` → `{ check, current, repo, latest, url, available, checked_at, error }` (`checked_at` in Unix-Sekunden, `latest` ohne „v“).
+- `POST /api/update` mit `{ "check": bool }` schaltet die tägliche Prüfung, `{ "now": true }` prüft sofort im Hintergrund; Antwort wie GET.

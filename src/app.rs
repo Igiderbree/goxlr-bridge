@@ -75,6 +75,9 @@ pub struct Shared {
     pub lan: Mutex<crate::lan::LanStatus>,
     pub sessions: Mutex<crate::netsec::SessionStore>,
     pub login_guard: Mutex<crate::netsec::LoginGuard>,
+    /// Update check result (update.rs) and the line that starts a check now.
+    pub update: Mutex<crate::update::UpdateStatus>,
+    pub update_wake: Mutex<Option<mpsc::Sender<()>>>,
 }
 
 impl Shared {
@@ -406,6 +409,8 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),
+        update: Mutex::new(Default::default()),
+        update_wake: Mutex::new(None),
     });
     install_panic_hook(shared.clone());
     shared.add_log(LogLevel::Info, format!("goxlr-bridge {} gestartet, Konfiguration {}", env!("CARGO_PKG_VERSION"), store.path.display()));
@@ -452,6 +457,11 @@ pub fn run(explicit_cfg: Option<PathBuf>) -> Result<()> {
     let ls_shared = shared.clone();
     std::thread::Builder::new().name("levelsim".into()).spawn(move || crate::levelsim::run_live(ls_shared, ls_rx))?;
 
+    let (up_tx, up_rx) = mpsc::channel::<()>();
+    *shared.update_wake.lock_ok() = Some(up_tx);
+    let up_shared = shared.clone();
+    std::thread::Builder::new().name("update".into()).spawn(move || crate::update::run(up_shared, up_rx))?;
+
     let wd_shared = shared.clone();
     std::thread::Builder::new().name("watchdog".into()).spawn(move || watchdog(wd_shared))?;
 
@@ -497,6 +507,8 @@ pub fn serve_only(explicit_cfg: Option<PathBuf>) -> Result<()> {
         lan: Mutex::new(Default::default()),
         sessions: Mutex::new(Default::default()),
         login_guard: Mutex::new(Default::default()),
+        update: Mutex::new(Default::default()),
+        update_wake: Mutex::new(None),
     });
     shared.add_log(LogLevel::Info, format!("serve-only (ohne Gerät), Konfiguration {}", store.path.display()));
     println!("serve-only: http://127.0.0.1:{}/ (Strg+C beendet)", cfg.api.port);

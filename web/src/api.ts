@@ -259,6 +259,18 @@ export interface SystemInfo {
   config_path: string;
   autostart: { enabled: boolean };
 }
+/** GET/POST /api/update (nur lokal): Prüfung auf neue Versionen bei GitHub. */
+export interface UpdateInfo {
+  check: boolean;
+  current: string;
+  repo: string | null;
+  latest: string | null;
+  url: string | null;
+  available: boolean;
+  /** Unix-Sekunden der letzten Prüfung. */
+  checked_at: number | null;
+  error: string | null;
+}
 
 export type WsMessage =
   | { type: 'state'; data: Snapshot }
@@ -361,6 +373,8 @@ export const api = {
   latencyGet: () => request<LatencyReport>('GET', '/api/latency'),
   latencyAction: (action: 'start' | 'stop') => request<LatencyReport>('POST', '/api/latency', { action }),
   setAutostart: (enabled: boolean) => request<unknown>('POST', '/api/system/autostart', { enabled }),
+  update: () => request<UpdateInfo>('GET', '/api/update'),
+  setUpdate: (body: { check?: boolean; now?: boolean }) => request<UpdateInfo>('POST', '/api/update', body),
   session: () => request<Session>('GET', '/api/session'),
   login: (password: string) => request<{ ok: boolean; role: Role; csrf: string }>('POST', '/api/login', { password }),
   logout: () => request<unknown>('POST', '/api/logout'),
